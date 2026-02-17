@@ -25,6 +25,70 @@ let reconciliationConfig: ReconciliationConfig = {
   ...DEFAULT_RECONCILIATION_CONFIG,
 };
 
+// Global cooldown tracking (applies to both automatic + manual generations)
+// Cooldown starts after the previous generation attempt completes (success or failure).
+let minGenerationIntervalMs = 0;
+let lastGenerationCompletedAtMs = 0;
+let maxConcurrentGenerations = 1;
+
+const generationDurationSamplesMs: number[] = [];
+const MAX_GENERATION_DURATION_SAMPLES = 20;
+
+function recordGenerationDurationSample(durationMs: number): void {
+  if (!Number.isFinite(durationMs) || durationMs < 0) return;
+  generationDurationSamplesMs.push(durationMs);
+  if (generationDurationSamplesMs.length > MAX_GENERATION_DURATION_SAMPLES) {
+    generationDurationSamplesMs.splice(
+      0,
+      generationDurationSamplesMs.length - MAX_GENERATION_DURATION_SAMPLES
+    );
+  }
+}
+
+export interface GenerationTimingInfo {
+  maxConcurrent: number;
+  minGenerationIntervalMs: number;
+  lastGenerationCompletedAtMs: number;
+  cooldownRemainingMs: number;
+  averageGenerationDurationMs: number | null;
+  durationSampleCount: number;
+}
+
+export function getAverageGenerationDurationMs(): number | null {
+  if (generationDurationSamplesMs.length === 0) return null;
+  const sum = generationDurationSamplesMs.reduce((acc, ms) => acc + ms, 0);
+  return sum / generationDurationSamplesMs.length;
+}
+
+export function getGlobalCooldownRemainingMs(
+  nowMs: number = Date.now()
+): number {
+  if (minGenerationIntervalMs <= 0) return 0;
+  if (
+    !Number.isFinite(lastGenerationCompletedAtMs) ||
+    lastGenerationCompletedAtMs <= 0
+  ) {
+    return 0;
+  }
+
+  const earliestNextStart =
+    lastGenerationCompletedAtMs + minGenerationIntervalMs;
+  return Math.max(0, earliestNextStart - nowMs);
+}
+
+export function getGenerationTimingInfo(
+  nowMs: number = Date.now()
+): GenerationTimingInfo {
+  return {
+    maxConcurrent: maxConcurrentGenerations,
+    minGenerationIntervalMs,
+    lastGenerationCompletedAtMs,
+    cooldownRemainingMs: getGlobalCooldownRemainingMs(nowMs),
+    averageGenerationDurationMs: getAverageGenerationDurationMs(),
+    durationSampleCount: generationDurationSamplesMs.length,
+  };
+}
+
 /**
  * Updates reconciliation configuration
  * @param config - Partial configuration to update
@@ -48,6 +112,8 @@ export function initializeConcurrencyLimiter(
   maxConcurrent: number,
   minInterval = 0
 ): void {
+  minGenerationIntervalMs = minInterval;
+  maxConcurrentGenerations = maxConcurrent;
   logger.info(
     `Initializing Bottleneck limiter (maxConcurrent: ${maxConcurrent}, minTime: ${minInterval}ms)`
   );
@@ -77,6 +143,7 @@ export function initializeConcurrencyLimiter(
  * @param maxConcurrent - New max concurrent limit
  */
 export function updateMaxConcurrent(maxConcurrent: number): void {
+  maxConcurrentGenerations = maxConcurrent;
   if (!imageLimiter) {
     logger.warn('Image limiter not initialized, initializing now');
     initializeConcurrencyLimiter(maxConcurrent);
@@ -92,6 +159,7 @@ export function updateMaxConcurrent(maxConcurrent: number): void {
  * @param minInterval - New minimum interval (milliseconds)
  */
 export function updateMinInterval(minInterval: number): void {
+  minGenerationIntervalMs = minInterval;
   if (!imageLimiter) {
     logger.warn('Image limiter not initialized, initializing now');
     initializeConcurrencyLimiter(1, minInterval);
@@ -125,12 +193,52 @@ export async function generateImage(
   // If limiter not initialized, create with default values
   if (!imageLimiter) {
     logger.warn('Image limiter not initialized, using defaults (1, 0ms)');
+    minGenerationIntervalMs = 0;
+    maxConcurrentGenerations = 1;
     imageLimiter = new Bottleneck({
       maxConcurrent: 1,
       minTime: 0,
       trackDoneStatus: true,
     });
   }
+
+  const waitForGlobalCooldown = async (): Promise<void> => {
+    if (minGenerationIntervalMs <= 0) return;
+    if (
+      !Number.isFinite(lastGenerationCompletedAtMs) ||
+      lastGenerationCompletedAtMs <= 0
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    const earliestNextStart =
+      lastGenerationCompletedAtMs + minGenerationIntervalMs;
+    const remainingMs = earliestNextStart - now;
+    if (remainingMs <= 0) return;
+
+    logger.debug(
+      `Global cooldown active - waiting ${remainingMs}ms before generating next image`
+    );
+
+    await new Promise<void>((resolve, reject) => {
+      const timeoutId = setTimeout(resolve, remainingMs);
+      if (!signal) return;
+
+      const onAbort = () => {
+        clearTimeout(timeoutId);
+        signal.removeEventListener('abort', onAbort);
+        reject(new Error('Generation aborted during cooldown wait'));
+      };
+
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+
+      signal.addEventListener('abort', onAbort, {once: true});
+    });
+  };
 
   // Check if aborted before even scheduling
   if (signal?.aborted) {
@@ -147,6 +255,19 @@ export async function generateImage(
       return null;
     }
 
+    // Enforce global cooldown starting from the last completed attempt (success/fail).
+    try {
+      await waitForGlobalCooldown();
+    } catch (error) {
+      logger.debug('Generation cancelled during cooldown wait:', error);
+      return null;
+    }
+
+    if (signal?.aborted) {
+      logger.debug('Generation aborted after cooldown wait:', prompt);
+      return null;
+    }
+
     // Apply common tags if provided
     const enhancedPrompt =
       commonTags && tagsPosition
@@ -160,6 +281,8 @@ export async function generateImage(
     }
 
     const startTime = performance.now();
+    let attemptedSdCommand = false;
+    let durationMs: number | null = null;
 
     try {
       const sdCommand = context.SlashCommandParser?.commands?.['sd'];
@@ -173,24 +296,34 @@ export async function generateImage(
       }
 
       logger.debug('Calling SD command...');
+      attemptedSdCommand = true;
       const imageUrl = await sdCommand.callback(
         {quiet: 'true'},
         enhancedPrompt
       );
 
-      const duration = performance.now() - startTime;
+      durationMs = performance.now() - startTime;
       logger.debug(
-        `Generated image URL: ${imageUrl} (took ${duration.toFixed(0)}ms)`
+        `Generated image URL: ${imageUrl} (took ${durationMs.toFixed(0)}ms)`
       );
 
       return imageUrl;
     } catch (error) {
-      const duration = performance.now() - startTime;
+      durationMs = performance.now() - startTime;
       logger.error(
-        `Error generating image (after ${duration.toFixed(0)}ms):`,
+        `Error generating image (after ${durationMs.toFixed(0)}ms):`,
         error
       );
       return null;
+    } finally {
+      // Start cooldown timer after the request completes (success or failure).
+      // This is a global cooldown shared across all generation entry points.
+      if (attemptedSdCommand) {
+        lastGenerationCompletedAtMs = Date.now();
+        if (durationMs !== null) {
+          recordGenerationDurationSample(durationMs);
+        }
+      }
     }
   });
 }

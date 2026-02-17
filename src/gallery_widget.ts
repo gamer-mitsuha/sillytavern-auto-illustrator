@@ -22,6 +22,12 @@ import type {GalleryWidgetState} from './types';
 
 const logger = createLogger('GalleryWidget');
 
+function htmlToPlainText(html: string): string {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  return template.content.textContent || '';
+}
+
 /**
  * Represents a group of images from a single message
  */
@@ -275,9 +281,7 @@ export class GalleryWidgetView {
 
     if (images.length > 0) {
       // Create message preview (first 100 chars, strip HTML)
-      const tempDiv = document.createElement('div');
-      tempDiv.innerHTML = messageText;
-      const plainText = tempDiv.textContent || tempDiv.innerText || '';
+      const plainText = htmlToPlainText(messageText);
       const messagePreview =
         plainText.substring(0, 100) + (plainText.length > 100 ? '...' : '');
 
@@ -342,9 +346,7 @@ export class GalleryWidgetView {
 
       if (images.length > 0) {
         // Create message preview (first 100 chars, strip HTML)
-        const tempDiv = document.createElement('div');
-        tempDiv.innerHTML = messageText;
-        const plainText = tempDiv.textContent || tempDiv.innerText || '';
+        const plainText = htmlToPlainText(messageText);
         const messagePreview =
           plainText.substring(0, 100) + (plainText.length > 100 ? '...' : '');
 
@@ -411,7 +413,17 @@ export class GalleryWidgetView {
       return;
     }
 
+    // Play entrance animation when transitioning from hidden to visible
+    const wasHidden = widget.style.display === 'none';
     widget.style.display = 'flex';
+    if (wasHidden) {
+      widget.classList.add('gallery-entering');
+      widget.addEventListener(
+        'animationend',
+        () => widget.classList.remove('gallery-entering'),
+        {once: true}
+      );
+    }
 
     // Check if we need a full rebuild (minimize state changed or first render)
     const currentMinimizedState = widget.classList.contains('minimized');

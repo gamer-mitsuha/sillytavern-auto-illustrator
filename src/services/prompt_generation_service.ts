@@ -6,8 +6,75 @@
 import {createLogger} from '../logger';
 import promptGenerationTemplate from '../presets/prompt_generation.md';
 import type {PromptSuggestion} from '../prompt_insertion';
+import {DEFAULT_PROMPT_DETECTION_PATTERNS} from '../constants';
+import {removeAllMarkers} from '../reconciliation';
 
 const logger = createLogger('PromptGenService');
+
+export type PromptGenerationStatus = 'success' | 'no-prompts' | 'error';
+
+export type PromptGenerationErrorType =
+  | 'generateRaw-unavailable'
+  | 'llm-call-failed'
+  | 'invalid-format';
+
+export interface PromptGenerationResult {
+  status: PromptGenerationStatus;
+  suggestions: PromptSuggestion[];
+  errorType?: PromptGenerationErrorType;
+  errorMessage?: string;
+  rawResponse?: string;
+}
+
+type LlmCallMethod =
+  | 'generateRaw(string)'
+  | 'generateRaw(messages)'
+  | 'generateQuietPrompt';
+
+function formatLlmCallError(method: LlmCallMethod, error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return `${method}: ${message}`;
+}
+
+function shouldRetryWithReducedContext(errorMessage: string): boolean {
+  const lower = (errorMessage || '').toLowerCase();
+  return (
+    lower.includes('502') ||
+    lower.includes('bad gateway') ||
+    lower.includes('504') ||
+    lower.includes('gateway timeout') ||
+    lower.includes('413') ||
+    lower.includes('payload too large') ||
+    lower.includes('request entity too large') ||
+    lower.includes('context length') ||
+    lower.includes('too many tokens') ||
+    lower.includes('max_tokens') ||
+    lower.includes('timeout')
+  );
+}
+
+function sanitizeContextText(
+  text: string,
+  patterns: string[] = DEFAULT_PROMPT_DETECTION_PATTERNS
+): string {
+  let result = removeAllMarkers(text || '');
+
+  // Remove any prompt tags (e.g., <!--img-prompt="..."-->), using the current detection patterns.
+  for (const pattern of patterns) {
+    try {
+      result = result.replace(new RegExp(pattern, 'gi'), '');
+    } catch {
+      // Ignore invalid patterns; settings UI should validate these, but be defensive.
+    }
+  }
+
+  // Remove any <img ...> tags to avoid bloating context and confusing the LLM.
+  result = result.replace(/<img\s+[^>]*>/gi, '');
+
+  // Normalize whitespace a bit for readability and to reduce payload size.
+  result = result.replace(/\n{3,}/g, '\n\n').trim();
+  return result;
+}
 
 /**
  * Builds user prompt with context from previous messages
@@ -21,22 +88,62 @@ const logger = createLogger('PromptGenService');
 function buildUserPromptWithContext(
   context: SillyTavernContext,
   currentMessageText: string,
-  contextMessageCount: number
+  contextMessageCount: number,
+  currentMessageIndex?: number,
+  patterns: string[] = DEFAULT_PROMPT_DETECTION_PATTERNS
 ): string {
   // Get recent chat history (last N messages, excluding current)
   const chat = context.chat || [];
-  const startIndex = Math.max(0, chat.length - contextMessageCount - 1);
-  const recentMessages = chat.slice(startIndex, -1); // Last N messages before current
+  const safeCurrentIndex =
+    typeof currentMessageIndex === 'number' &&
+    Number.isFinite(currentMessageIndex) &&
+    currentMessageIndex >= 0 &&
+    currentMessageIndex < chat.length
+      ? currentMessageIndex
+      : chat.length - 1;
+
+  const startIndex = Math.max(0, safeCurrentIndex - contextMessageCount);
+  const recentMessages = chat.slice(startIndex, safeCurrentIndex); // Last N messages before current
 
   let contextText = '';
   if (recentMessages.length > 0 && contextMessageCount > 0) {
-    contextText = recentMessages
-      .map(msg => {
-        const name = msg.name || (msg.is_user ? 'User' : 'Assistant');
-        const text = msg.mes || '';
-        return `${name}: ${text}`;
-      })
-      .join('\n\n');
+    // Keep context bounded to avoid upstream proxy errors (502/413) when chats contain lots of images/HTML.
+    // Only the CURRENT MESSAGE needs exact text for insertion points; context is reference-only.
+    const MAX_CONTEXT_TOTAL_CHARS = 20000;
+    const MAX_CONTEXT_MESSAGE_CHARS = 4000;
+
+    const selected: string[] = [];
+    let totalChars = 0;
+
+    for (let i = recentMessages.length - 1; i >= 0; i--) {
+      const msg = recentMessages[i];
+      const name = msg.name || (msg.is_user ? 'User' : 'Assistant');
+      let text = sanitizeContextText(msg.mes || '', patterns);
+      if (!text) continue;
+
+      if (text.length > MAX_CONTEXT_MESSAGE_CHARS) {
+        text = text.substring(0, MAX_CONTEXT_MESSAGE_CHARS - 3) + '...';
+      }
+
+      const block = `${name}: ${text}`;
+      const separatorChars = selected.length > 0 ? 2 : 0; // \n\n
+      const nextTotal = totalChars + separatorChars + block.length;
+
+      if (nextTotal > MAX_CONTEXT_TOTAL_CHARS) {
+        if (selected.length === 0) {
+          // Always include at least one message, truncated to fit.
+          const room = Math.max(0, MAX_CONTEXT_TOTAL_CHARS - separatorChars);
+          selected.push(block.substring(0, room));
+        }
+        break;
+      }
+
+      selected.push(block);
+      totalChars = nextTotal;
+    }
+
+    selected.reverse();
+    contextText = selected.join('\n\n') || '(No previous messages)';
   } else {
     contextText = '(No previous messages)';
   }
@@ -166,15 +273,21 @@ function parsePromptSuggestions(llmResponse: string): PromptSuggestion[] {
 export async function generatePromptsForMessage(
   messageText: string,
   context: SillyTavernContext,
-  settings: AutoIllustratorSettings
-): Promise<PromptSuggestion[]> {
+  settings: AutoIllustratorSettings,
+  options?: {messageId?: number}
+): Promise<PromptGenerationResult> {
   logger.info('Generating image prompts using separate LLM call');
   logger.debug(`Message length: ${messageText.length} characters`);
 
   // Check for LLM availability
   if (!context.generateRaw) {
     logger.error('generateRaw not available in context');
-    throw new Error('LLM generation not available');
+    return {
+      status: 'error',
+      suggestions: [],
+      errorType: 'generateRaw-unavailable',
+      errorMessage: 'LLM generation not available (generateRaw missing)',
+    };
   }
 
   // Build system prompt with all instructions from template
@@ -196,10 +309,16 @@ export async function generatePromptsForMessage(
 
   // Build user prompt with context and current message
   const contextMessageCount = settings.contextMessageCount || 10;
+  const patterns =
+    settings.promptDetectionPatterns?.length > 0
+      ? settings.promptDetectionPatterns
+      : DEFAULT_PROMPT_DETECTION_PATTERNS;
   const userPrompt = buildUserPromptWithContext(
     context,
     messageText,
-    contextMessageCount
+    contextMessageCount,
+    options?.messageId,
+    patterns
   );
 
   logger.debug('Calling LLM for prompt generation (using generateRaw)');
@@ -208,26 +327,139 @@ export async function generatePromptsForMessage(
   logger.trace('User prompt:', userPrompt);
 
   // Call LLM with generateRaw (no chat context)
-  let llmResponse: string;
-  try {
-    llmResponse = await context.generateRaw({
-      systemPrompt,
-      prompt: userPrompt,
-    });
+  const callPromptLlm = async (promptText: string): Promise<string> => {
+    const errors: string[] = [];
+    let llmResponse: string;
+
+    // Prefer chat-style messages first for better compatibility with OpenAI-style APIs.
+    const messages: Array<{role: string; content: string}> = [];
+    if (systemPrompt && systemPrompt.trim().length > 0) {
+      messages.push({role: 'system', content: systemPrompt});
+    }
+    messages.push({role: 'user', content: promptText});
+
+    // Primary: generateRaw with chat-style message array
+    try {
+      llmResponse = await context.generateRaw({
+        prompt: messages as unknown[],
+      });
+      logger.info('Prompt generation LLM call succeeded', {
+        method: 'generateRaw(messages)',
+      });
+    } catch (error) {
+      errors.push(formatLlmCallError('generateRaw(messages)', error));
+
+      // Fallback: generateRaw with string prompt
+      try {
+        llmResponse = await context.generateRaw({
+          systemPrompt,
+          prompt: promptText,
+        });
+        logger.info('Prompt generation LLM call succeeded', {
+          method: 'generateRaw(string)',
+        });
+      } catch (secondError) {
+        errors.push(formatLlmCallError('generateRaw(string)', secondError));
+
+        // Last resort: generateQuietPrompt (chat pipeline, no message insertion)
+        if (typeof context.generateQuietPrompt === 'function') {
+          try {
+            const combined = `SYSTEM:\n${systemPrompt}\n\nUSER:\n${promptText}`;
+            llmResponse = await context.generateQuietPrompt({
+              quietPrompt: combined,
+              quietToLoud: false,
+            });
+            logger.info('Prompt generation LLM call succeeded', {
+              method: 'generateQuietPrompt',
+            });
+          } catch (thirdError) {
+            errors.push(formatLlmCallError('generateQuietPrompt', thirdError));
+            throw new Error(errors.join(' | '));
+          }
+        } else {
+          throw new Error(errors.join(' | '));
+        }
+      }
+    }
 
     logger.debug('LLM response received');
     logger.trace('Raw LLM response:', llmResponse);
+    return llmResponse;
+  };
+
+  let llmResponse: string;
+  try {
+    llmResponse = await callPromptLlm(userPrompt);
   } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
     logger.error('LLM generation failed:', error);
-    return []; // Return empty array instead of throwing
+
+    // If the raw call fails due to gateway/timeouts/payload issues, retry once with
+    // reduced context to shrink the request and improve compatibility with proxies.
+    if (
+      contextMessageCount > 0 &&
+      shouldRetryWithReducedContext(errorMessage)
+    ) {
+      logger.warn(
+        'Retrying prompt generation with reduced context (contextMessageCount=0) due to upstream error',
+        {error: errorMessage}
+      );
+
+      const reducedUserPrompt = buildUserPromptWithContext(
+        context,
+        messageText,
+        0,
+        options?.messageId
+      );
+
+      try {
+        llmResponse = await callPromptLlm(reducedUserPrompt);
+      } catch (secondError) {
+        const secondMessage =
+          secondError instanceof Error
+            ? secondError.message
+            : String(secondError);
+        logger.error('LLM generation failed (reduced context):', secondError);
+        return {
+          status: 'error',
+          suggestions: [],
+          errorType: 'llm-call-failed',
+          errorMessage: `${errorMessage} | reduced-context: ${secondMessage}`,
+        };
+      }
+    } else {
+      return {
+        status: 'error',
+        suggestions: [],
+        errorType: 'llm-call-failed',
+        errorMessage,
+      };
+    }
   }
 
   // Parse response
   const suggestions = parsePromptSuggestions(llmResponse);
 
   if (suggestions.length === 0) {
-    logger.warn('LLM returned no valid suggestions');
-    return [];
+    const cleaned = llmResponse.trim();
+    const includesPromptDelimiter = cleaned.includes('---PROMPT---');
+    const includesEndDelimiter = cleaned.includes('---END---');
+
+    // If the LLM returned a well-formed "no prompts" response (just ---END---),
+    // treat it as a valid "no-prompts" outcome (no retries needed).
+    if (includesEndDelimiter && !includesPromptDelimiter) {
+      logger.info('LLM returned no prompts (---END--- without prompt blocks)');
+      return {status: 'no-prompts', suggestions: [], rawResponse: llmResponse};
+    }
+
+    logger.warn('LLM returned no valid suggestions (invalid format)');
+    return {
+      status: 'error',
+      suggestions: [],
+      errorType: 'invalid-format',
+      errorMessage: 'LLM response did not contain any valid prompt blocks',
+      rawResponse: llmResponse,
+    };
   }
 
   // Apply maxPromptsPerMessage limit
@@ -236,7 +468,11 @@ export async function generatePromptsForMessage(
     logger.info(
       `Limiting prompts from ${suggestions.length} to ${maxPrompts} (maxPromptsPerMessage)`
     );
-    return suggestions.slice(0, maxPrompts);
+    return {
+      status: 'success',
+      suggestions: suggestions.slice(0, maxPrompts),
+      rawResponse: llmResponse,
+    };
   }
 
   logger.info(
@@ -253,5 +489,5 @@ export async function generatePromptsForMessage(
     });
   });
 
-  return suggestions;
+  return {status: 'success', suggestions, rawResponse: llmResponse};
 }

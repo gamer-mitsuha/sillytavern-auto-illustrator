@@ -18,24 +18,44 @@ import type {AutoIllustratorChatMetadata} from './types';
 
 const logger = createLogger('Metadata');
 
+function getSillyTavernContextSafe(): SillyTavernContext | null {
+  const st = (globalThis as any).SillyTavern as
+    | {getContext?: () => SillyTavernContext | null}
+    | undefined;
+
+  if (!st || typeof st.getContext !== 'function') {
+    return null;
+  }
+
+  try {
+    return st.getContext();
+  } catch (error) {
+    logger.debug('Failed to get SillyTavern context:', error);
+    return null;
+  }
+}
+
 /**
  * Cached reference to current chat's metadata
- * Set only in CHAT_CHANGED event handler
+ * Set by loadMetadataFromContext() (called on init + CHAT_CHANGED)
  */
 let currentMetadata: AutoIllustratorChatMetadata | null = null;
 
 /**
  * Gets the current chat's auto-illustrator metadata
- * Returns cached reference (must be set by CHAT_CHANGED handler first)
+ * Returns cached reference (loads lazily if not initialized yet)
  *
  * @returns Auto-illustrator metadata for current chat
- * @throws Error if metadata not initialized (CHAT_CHANGED hasn't fired yet)
+ * @throws Error if metadata cannot be loaded (context/chatMetadata unavailable)
  */
 export function getMetadata(): AutoIllustratorChatMetadata {
   if (!currentMetadata) {
-    throw new Error(
-      'Metadata not initialized. Make sure CHAT_CHANGED event has fired.'
-    );
+    logger.warn('Metadata not initialized; attempting to load from context');
+    loadMetadataFromContext();
+  }
+
+  if (!currentMetadata) {
+    throw new Error('Metadata not available (failed to load from context)');
   }
 
   return currentMetadata;
@@ -49,9 +69,15 @@ export function getMetadata(): AutoIllustratorChatMetadata {
 export function loadMetadataFromContext(): void {
   logger.trace('Loading metadata from context (CHAT_CHANGED event)');
 
-  const context = SillyTavern.getContext();
+  const context = getSillyTavernContextSafe();
   if (!context) {
-    logger.error('Cannot load metadata: context not available');
+    const hasSillyTavern =
+      typeof (globalThis as any).SillyTavern !== 'undefined';
+    if (hasSillyTavern) {
+      logger.error('Cannot load metadata: context not available');
+    } else {
+      logger.debug('Cannot load metadata: SillyTavern global not available');
+    }
     currentMetadata = null;
     return;
   }
@@ -59,6 +85,11 @@ export function loadMetadataFromContext(): void {
   // context.chatMetadata is a reference to SillyTavern's global chat_metadata
   // We should NEVER reassign it, only read/modify its properties
   const chatMetadata = context.chatMetadata;
+  if (!chatMetadata) {
+    logger.error('Cannot load metadata: chatMetadata not available in context');
+    currentMetadata = null;
+    return;
+  }
 
   // Create metadata structure if it doesn't exist (new chat or not saved yet)
   if (!chatMetadata.auto_illustrator) {
@@ -84,6 +115,13 @@ export function loadMetadataFromContext(): void {
  */
 (function initializeMetadata() {
   // Load metadata for current chat on extension startup
+  const st = (globalThis as any).SillyTavern as
+    | {getContext?: () => SillyTavernContext | null}
+    | undefined;
+  if (!st || typeof st.getContext !== 'function') {
+    return;
+  }
+
   try {
     loadMetadataFromContext();
     logger.debug('Initial metadata loaded on module initialization');
@@ -100,9 +138,15 @@ export function loadMetadataFromContext(): void {
  * The save is delayed by 1 second to batch multiple rapid changes.
  */
 export async function saveMetadata(): Promise<void> {
-  const context = SillyTavern.getContext();
+  const context = getSillyTavernContextSafe();
   if (!context) {
-    logger.warn('Cannot save metadata: context not available');
+    const hasSillyTavern =
+      typeof (globalThis as any).SillyTavern !== 'undefined';
+    if (hasSillyTavern) {
+      logger.warn('Cannot save metadata: context not available');
+    } else {
+      logger.debug('Cannot save metadata: SillyTavern global not available');
+    }
     return;
   }
 

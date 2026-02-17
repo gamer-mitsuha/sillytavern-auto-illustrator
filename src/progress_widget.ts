@@ -13,6 +13,11 @@
 import {createLogger} from './logger';
 import {t} from './i18n';
 import {openImageModal, type ModalImage} from './modal_viewer';
+import {getGenerationTimingInfo} from './image_generator';
+import {
+  estimateRemainingQueueMs,
+  formatDurationClock,
+} from './utils/time_utils';
 import type {
   ProgressManager,
   ProgressStartedEventDetail,
@@ -52,9 +57,77 @@ class ProgressWidgetView {
   private expandedMessages = new Set<number>(); // Track which messages are expanded
   private manuallyCollapsedMessages = new Set<number>(); // Track manually collapsed messages
   private updateTimer: number | null = null;
+  private statusTicker: number | null = null;
   private readonly THROTTLE_MS = 100; // Max 10 updates per second
   private readonly progressManager: ProgressManager;
   private readonly STORAGE_KEY = 'ai-img-widget-state-v1';
+
+  private clearStatusTicker(): void {
+    if (this.statusTicker === null) return;
+    window.clearInterval(this.statusTicker);
+    this.statusTicker = null;
+  }
+
+  private updateStatusTicker(
+    visibleMessages: Array<[number, MessageProgressState]>
+  ): void {
+    const timing = getGenerationTimingInfo();
+    const pendingCount = visibleMessages.reduce(
+      (sum, [, progress]) => sum + (progress.total - progress.current),
+      0
+    );
+    const shouldTick = pendingCount > 0 && timing.cooldownRemainingMs > 0;
+
+    if (shouldTick && this.statusTicker === null) {
+      this.statusTicker = window.setInterval(() => {
+        this.scheduleUpdate();
+      }, 1000);
+      return;
+    }
+
+    if (!shouldTick && this.statusTicker !== null) {
+      this.clearStatusTicker();
+    }
+  }
+
+  private buildHeaderStatusText(
+    visibleMessages: Array<[number, MessageProgressState]>
+  ): string | null {
+    const timing = getGenerationTimingInfo();
+    const pendingCount = visibleMessages.reduce(
+      (sum, [, progress]) => sum + (progress.total - progress.current),
+      0
+    );
+
+    if (pendingCount <= 0) return null;
+    if (timing.cooldownRemainingMs <= 0) return null;
+
+    const etaMs = estimateRemainingQueueMs({
+      pendingCount,
+      cooldownRemainingMs: timing.cooldownRemainingMs,
+      averageGenerationDurationMs: timing.averageGenerationDurationMs,
+      minGenerationIntervalMs: timing.minGenerationIntervalMs,
+      maxConcurrent: timing.maxConcurrent,
+    });
+
+    const parts: string[] = [
+      t('progress.cooldownRemaining', {
+        time: formatDurationClock(timing.cooldownRemainingMs),
+      }),
+    ];
+
+    if (etaMs === null) {
+      parts.push(t('progress.queueEtaUnknown'));
+    } else {
+      parts.push(
+        t('progress.queueEta', {
+          time: formatDurationClock(etaMs),
+        })
+      );
+    }
+
+    return parts.join(' • ');
+  }
 
   private loadStateFromStorage(): void {
     try {
@@ -133,6 +206,7 @@ class ProgressWidgetView {
     this.messageProgress.clear();
     this.closedMessages.clear();
     this.expandedMessages.clear();
+    this.clearStatusTicker();
     // Don't clear manuallyCollapsedMessages - that's a UI preference
     // Don't clear isWidgetCollapsed - that's also a UI preference
     this.scheduleUpdate();
@@ -282,6 +356,9 @@ class ProgressWidgetView {
       ([messageId]) => !this.closedMessages.has(messageId)
     );
 
+    // Keep countdown/ETA live while cooldown is active
+    this.updateStatusTicker(visibleMessages);
+
     logger.debug(
       `Updating display: ${visibleMessages.length} visible message(s) (${this.closedMessages.size} closed), widget collapsed: ${this.isWidgetCollapsed}`
     );
@@ -291,6 +368,7 @@ class ProgressWidgetView {
 
     if (visibleMessages.length === 0) {
       // No visible messages - hide widget
+      this.clearStatusTicker();
       widget.style.display = 'none';
       widget.innerHTML = ''; // Only clear when actually hiding
       logger.debug('No visible messages, hiding widget');
@@ -409,17 +487,33 @@ class ProgressWidgetView {
       0
     );
 
-    // Update title
+    const baseTitle = allComplete
+      ? t('progress.summaryComplete', {count: String(visibleMessages.length)})
+      : t('progress.summaryGenerating', {
+          count: String(visibleMessages.length),
+        });
+    const statusText = this.buildHeaderStatusText(visibleMessages);
     fab.setAttribute(
       'title',
-      allComplete
-        ? t('progress.summaryComplete', {
-            count: String(visibleMessages.length),
-          })
-        : t('progress.summaryGenerating', {
-            count: String(visibleMessages.length),
-          })
+      statusText ? `${baseTitle}\n${statusText}` : baseTitle
     );
+
+    // Optional visible status pill (cooldown/ETA) for collapsed mode
+    let statusPill = widget.querySelector(
+      '.ai-img-progress-fab-status'
+    ) as HTMLElement | null;
+    if (statusText) {
+      if (!statusPill) {
+        statusPill = document.createElement('div');
+        statusPill.className = 'ai-img-progress-fab-status';
+        widget.appendChild(statusPill);
+      }
+      statusPill.style.display = '';
+      statusPill.textContent = statusText;
+      statusPill.title = statusText;
+    } else if (statusPill) {
+      statusPill.remove();
+    }
 
     // Update icon (spinner or checkmark)
     const spinner = fab.querySelector('.ai-img-progress-fab-spinner');
@@ -444,10 +538,24 @@ class ProgressWidgetView {
     }
 
     // Update badge
-    const badge = fab.querySelector('.ai-img-progress-fab-badge');
+    const badge = fab.querySelector(
+      '.ai-img-progress-fab-badge'
+    ) as HTMLElement | null;
     if (totalImages > 0) {
       if (badge) {
+        const oldText = badge.textContent;
         badge.textContent = String(totalImages);
+        // Pulse animation on count change
+        if (oldText !== String(totalImages)) {
+          badge.classList.remove('badge-pulse');
+          void badge.offsetWidth; // Force reflow to restart animation
+          badge.classList.add('badge-pulse');
+          badge.addEventListener(
+            'animationend',
+            () => badge.classList.remove('badge-pulse'),
+            {once: true}
+          );
+        }
       } else {
         const newBadge = document.createElement('span');
         newBadge.className = 'ai-img-progress-fab-badge';
@@ -501,6 +609,25 @@ class ProgressWidgetView {
       title.textContent = allComplete
         ? t('progress.imagesGenerated')
         : t('progress.generatingImages');
+    }
+
+    // Update status line (cooldown/ETA)
+    let headerStatus = widget.querySelector(
+      '.ai-img-progress-header-status'
+    ) as HTMLElement | null;
+    if (!headerStatus) {
+      headerStatus = document.createElement('div');
+      headerStatus.className = 'ai-img-progress-header-status';
+      header.insertAdjacentElement('afterend', headerStatus);
+    }
+
+    const statusText = this.buildHeaderStatusText(visibleMessages);
+    if (statusText) {
+      headerStatus.style.display = '';
+      headerStatus.textContent = statusText;
+    } else {
+      headerStatus.style.display = 'none';
+      headerStatus.textContent = '';
     }
 
     // Update message containers
@@ -781,6 +908,18 @@ class ProgressWidgetView {
         });
 
         thumbnailsContainer.appendChild(thumbnail);
+
+        // Staggered entrance animation for rebuilt thumbnails
+        thumbnail.classList.add('thumbnail-entering');
+        thumbnail.style.animationDelay = `${i * 50}ms`;
+        thumbnail.addEventListener(
+          'animationend',
+          () => {
+            thumbnail.classList.remove('thumbnail-entering');
+            thumbnail.style.animationDelay = '';
+          },
+          {once: true}
+        );
       }
     } else if (newCount > existingCount) {
       // Only add new thumbnails (don't recreate existing ones)
@@ -812,6 +951,19 @@ class ProgressWidgetView {
         });
 
         thumbnailsContainer.appendChild(thumbnail);
+
+        // Staggered entrance animation for new thumbnails
+        const staggerIndex = i - existingCount;
+        thumbnail.classList.add('thumbnail-entering');
+        thumbnail.style.animationDelay = `${staggerIndex * 50}ms`;
+        thumbnail.addEventListener(
+          'animationend',
+          () => {
+            thumbnail.classList.remove('thumbnail-entering');
+            thumbnail.style.animationDelay = '';
+          },
+          {once: true}
+        );
       }
 
       // Update indices on all thumbnails
@@ -856,13 +1008,13 @@ class ProgressWidgetView {
     // Create FAB button
     const fab = document.createElement('button');
     fab.className = 'ai-img-progress-fab';
-    fab.title = allComplete
-      ? t('progress.summaryComplete', {
-          count: String(visibleMessages.length),
-        })
+    const baseTitle = allComplete
+      ? t('progress.summaryComplete', {count: String(visibleMessages.length)})
       : t('progress.summaryGenerating', {
           count: String(visibleMessages.length),
         });
+    const statusText = this.buildHeaderStatusText(visibleMessages);
+    fab.title = statusText ? `${baseTitle}\n${statusText}` : baseTitle;
     fab.addEventListener('click', () => {
       this.isWidgetCollapsed = false;
       this.saveStateToStorage();
@@ -889,6 +1041,15 @@ class ProgressWidgetView {
     }
 
     widget.appendChild(fab);
+
+    // Optional visible status pill (cooldown/ETA)
+    if (statusText) {
+      const statusPill = document.createElement('div');
+      statusPill.className = 'ai-img-progress-fab-status';
+      statusPill.textContent = statusText;
+      statusPill.title = statusText;
+      widget.appendChild(statusPill);
+    }
   }
 
   /**
@@ -957,6 +1118,17 @@ class ProgressWidgetView {
     header.appendChild(closeBtn);
 
     widget.appendChild(header);
+
+    // Optional status line (cooldown/ETA)
+    const headerStatus = document.createElement('div');
+    headerStatus.className = 'ai-img-progress-header-status';
+    const statusText = this.buildHeaderStatusText(visibleMessages);
+    if (statusText) {
+      headerStatus.textContent = statusText;
+    } else {
+      headerStatus.style.display = 'none';
+    }
+    widget.appendChild(headerStatus);
 
     // Add progress content for each message
     const container = document.createElement('div');
@@ -1278,6 +1450,18 @@ class ProgressWidgetView {
       });
 
       thumbnailsContainer.appendChild(thumbnail);
+
+      // Staggered entrance animation
+      thumbnail.classList.add('thumbnail-entering');
+      thumbnail.style.animationDelay = `${i * 50}ms`;
+      thumbnail.addEventListener(
+        'animationend',
+        () => {
+          thumbnail.classList.remove('thumbnail-entering');
+          thumbnail.style.animationDelay = '';
+        },
+        {once: true}
+      );
     }
 
     gallery.appendChild(thumbnailsContainer);

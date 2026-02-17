@@ -7,8 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **UI/UX Refresh (P0+P1)** - Comprehensive visual and interaction improvements
+  - Extract CSS custom properties system with 26+ design tokens for colors, spacing, timing, and z-index layers
+  - Add `prefers-reduced-motion` media query support for accessibility
+  - Add button click feedback (`:active` scale) across all interactive elements
+  - Unify dialog design with glassmorphism backdrop, entrance/exit animations, and button hierarchy (primary/cancel/destructive)
+  - Add progress widget micro-interactions: checkmark bounce, badge pulse, staggered thumbnail entrance animations
+  - Reorganize settings panel into 4 collapsible sub-drawer sections: Basic Settings, Generation Control, Prompt Configuration, Interface & Debug
+- **UI/UX Round 2 — Animation & Polish**
+  - Fix `spinner-rotate` → `spin` keyframe reference bug in progress FAB
+  - Add missing `.ai-img-progress-message-close` CSS rules
+  - Add `:focus-visible` keyboard focus indicators for all interactive elements (accessibility)
+  - Add dialog button hover transitions and radio option selected state styling
+  - Add keyboard shortcuts to all dialogs: Escape to cancel, Enter to confirm (where unambiguous)
+  - Add modal exit fade-out animation on close
+  - Add modal image navigation crossfade (dim/blur during load)
+  - Add gallery widget entrance slide-in animation
+  - Add streaming preview widget exit slide-out animation
+  - Replace inline transition/opacity styles with CSS utility classes in streaming preview
+  - Expand `prefers-reduced-motion` coverage for all new animations
+  - Tokenize remaining hardcoded colors into CSS custom properties (`--ai-info-rgb`, `--ai-danger-rgb`)
+
+### Removed
+
+- **Inline queue status display** - Remove per-message queue/cooldown/ETA text from chat messages (redundant with floating progress widget)
+
 ### Fixed
 
+- **Independent API Prompt Generation (502/Bad Gateway)** - Reduce upstream 502s by sanitizing and bounding the context sent to the prompt-generation LLM call
+  - Strips Auto-Illustrator idempotency markers, generated `<img>` tags, and prompt tags from *context* messages (current message remains unchanged for insertion accuracy)
+  - Caps context size to avoid proxy payload/context-length failures
+  - Prefers `generateRaw(messages)` (chat-style) before `generateRaw(string)` for better OpenAI-compatible support, with `generateQuietPrompt` as a final fallback
+- **Progress Widget Cooldown/ETA Visibility** - Improve generation status clarity during cooldown
+  - Collapsed progress widget now shows a visible cooldown/queue-ETA pill (not just a tooltip)
+  - When timing samples are unavailable, displays “Queue ETA calculating…” instead of hiding the ETA
+- **Build Script** - `npm run compile` now uses `tsconfig.build.json` (excludes tests) so compilation succeeds in CI-like environments
 - **Image Click Handlers (Race Condition + Selector Bug + HTML Encoding)** - Fixed critical bug where click handlers failed to attach to images, especially failed generation placeholders
   - Root cause #1: Race condition between `renderMessageUpdate()` and `attachRegenerationHandlers()` - handlers were attached before DOM was ready
   - Root cause #2: CSS selector failure with data URIs containing `#` fragment identifiers - `querySelector('img[src="data:...#promptId=..."]')` fails due to invalid CSS syntax

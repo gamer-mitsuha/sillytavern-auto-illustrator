@@ -37,6 +37,64 @@ import {collectAllImagesFromChat, normalizeImageUrl} from './image_utils';
 const logger = createLogger('ManualGen');
 
 /**
+ * Closes a dialog with exit animation before removing from DOM.
+ * Falls back to immediate removal after timeout.
+ */
+function closeDialogAnimated(backdrop: JQuery, dialog: JQuery): void {
+  dialog.addClass('dialog-exiting');
+  backdrop.addClass('backdrop-exiting');
+  const cleanup = () => {
+    backdrop.remove();
+    dialog.remove();
+  };
+  dialog.one('animationend', cleanup);
+  // Fallback: if animationend never fires (e.g. reduced motion), remove after 300ms
+  setTimeout(cleanup, 300);
+}
+
+/**
+ * Attaches keyboard shortcuts to a dialog.
+ * - Escape: cancel / close
+ * - Enter: confirm (optional, skipped for text inputs)
+ * Uses capture phase to intercept before SillyTavern handlers.
+ * @returns cleanup function to remove the listener
+ */
+function attachDialogKeyboard(
+  onConfirm: (() => void) | null,
+  onCancel: () => void
+): () => void {
+  const handler = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement;
+    // Don't intercept typing in text fields
+    if (
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'INPUT' ||
+      target.isContentEditable
+    ) {
+      // Still allow Escape from text fields
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onCancel();
+    }
+    if (e.key === 'Enter' && onConfirm) {
+      e.preventDefault();
+      e.stopPropagation();
+      onConfirm();
+    }
+  };
+  document.addEventListener('keydown', handler, true);
+  return () => document.removeEventListener('keydown', handler, true);
+}
+
+/**
  * Opens the global image viewer starting from a specific image
  * Collects all AI-generated images from all messages in chat order
  * @param imageUrl - URL of the clicked image (absolute or relative)
@@ -172,6 +230,14 @@ async function showRegenerationDialog(
 
     const buttons = $('<div>').addClass('auto-illustrator-dialog-buttons');
 
+    const closeAndResolve = (
+      result: ImageInsertionMode | 'update-prompt' | null
+    ) => {
+      removeKeyboard();
+      closeDialogAnimated(backdrop, dialog);
+      resolve(result);
+    };
+
     const generateBtn = $('<button>')
       .text(t('dialog.generate'))
       .addClass('menu_button')
@@ -179,27 +245,22 @@ async function showRegenerationDialog(
         const selectedMode = dialog
           .find('input[name="regen_mode"]:checked')
           .val() as ImageInsertionMode;
-        backdrop.remove();
-        dialog.remove();
-        resolve(selectedMode);
+        closeAndResolve(selectedMode);
       });
 
     const updateBtn = $('<button>')
       .text(t('dialog.updatePrompt'))
       .addClass('menu_button')
       .on('click', () => {
-        backdrop.remove();
-        dialog.remove();
-        resolve('update-prompt');
+        closeAndResolve('update-prompt');
       });
 
     const deleteBtn = $('<button>')
       .text(t('dialog.delete'))
       .addClass('menu_button caution')
       .on('click', async () => {
-        backdrop.remove();
-        dialog.remove();
-        // Delete the image directly
+        removeKeyboard();
+        closeDialogAnimated(backdrop, dialog);
         await deleteImage(imageUrl);
         resolve(null);
       });
@@ -208,9 +269,8 @@ async function showRegenerationDialog(
       .text(t('dialog.viewAll'))
       .addClass('menu_button')
       .on('click', () => {
-        backdrop.remove();
-        dialog.remove();
-        // Open global image viewer starting from this image
+        removeKeyboard();
+        closeDialogAnimated(backdrop, dialog);
         openGlobalViewerFromImage(imageUrl);
         resolve(null);
       });
@@ -219,9 +279,7 @@ async function showRegenerationDialog(
       .text(t('dialog.cancel'))
       .addClass('menu_button')
       .on('click', () => {
-        backdrop.remove();
-        dialog.remove();
-        resolve(null);
+        closeAndResolve(null);
       });
 
     buttons
@@ -233,10 +291,21 @@ async function showRegenerationDialog(
     dialog.append(buttons);
 
     backdrop.on('click', () => {
-      backdrop.remove();
-      dialog.remove();
-      resolve(null);
+      closeAndResolve(null);
     });
+
+    // Keyboard shortcuts: Enter→generate, Escape→cancel
+    const removeKeyboard = attachDialogKeyboard(
+      () => {
+        const selectedMode = dialog
+          .find('input[name="regen_mode"]:checked')
+          .val() as ImageInsertionMode;
+        closeAndResolve(selectedMode);
+      },
+      () => {
+        closeAndResolve(null);
+      }
+    );
 
     $('body').append(backdrop).append(dialog);
   });
@@ -284,12 +353,20 @@ async function showPromptUpdateDialog(
   logger.info('URLs in registry:', registryUrls);
 
   // Check if any URLs are similar (might be encoding issue)
-  const decodedLookupUrl = decodeURIComponent(normalizedUrl);
+  const safeDecode = (value: string): string => {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  };
+
+  const decodedLookupUrl = safeDecode(normalizedUrl);
   logger.info(`Decoded lookup URL: ${decodedLookupUrl}`);
 
   // Try to find similar URLs
   const similarUrls = registryUrls.filter(url => {
-    const decodedRegistryUrl = decodeURIComponent(url);
+    const decodedRegistryUrl = safeDecode(url);
     return decodedRegistryUrl === decodedLookupUrl || url === normalizedUrl;
   });
   logger.info('Similar URLs found:', similarUrls);
@@ -343,41 +420,48 @@ async function showPromptUpdateDialog(
 
     const buttons = $('<div>').addClass('auto-illustrator-dialog-buttons');
 
+    const closeAndResolve = (result: string | null) => {
+      removeKeyboard();
+      closeDialogAnimated(backdrop, dialog);
+      resolve(result);
+    };
+
+    const tryUpdate = () => {
+      const feedback = feedbackTextarea.val() as string;
+      if (!feedback || feedback.trim() === '') {
+        toastr.warning(t('toast.feedbackRequired'), t('extensionName'));
+        return;
+      }
+      closeAndResolve(feedback.trim());
+    };
+
     const updateButton = $('<button>')
       .text(t('dialog.updateWithAI'))
       .addClass('menu_button')
-      .on('click', () => {
-        const feedback = feedbackTextarea.val() as string;
-        if (!feedback || feedback.trim() === '') {
-          toastr.warning(t('toast.feedbackRequired'), t('extensionName'));
-          return;
-        }
-        backdrop.remove();
-        dialog.remove();
-        resolve(feedback.trim());
-      });
+      .on('click', tryUpdate);
 
     const cancelButton = $('<button>')
       .text(t('dialog.cancel'))
       .addClass('menu_button')
       .on('click', () => {
-        backdrop.remove();
-        dialog.remove();
-        resolve(null);
+        closeAndResolve(null);
       });
 
     buttons.append(updateButton).append(cancelButton);
     dialog.append(buttons);
 
-    // Append backdrop and dialog to body
-    $('body').append(backdrop).append(dialog);
-
     // Close on backdrop click
     backdrop.on('click', () => {
-      backdrop.remove();
-      dialog.remove();
-      resolve(null);
+      closeAndResolve(null);
     });
+
+    // Keyboard shortcuts: Escape→cancel (Enter blocked — textarea is primary input)
+    const removeKeyboard = attachDialogKeyboard(null, () => {
+      closeAndResolve(null);
+    });
+
+    // Append backdrop and dialog to body
+    $('body').append(backdrop).append(dialog);
 
     // Focus on textarea
     feedbackTextarea.focus();
@@ -448,45 +532,48 @@ async function showPostUpdateRegenerationDialog(
 
     const buttons = $('<div>').addClass('auto-illustrator-dialog-buttons');
 
+    const closeAndResolve = (result: ImageInsertionMode | null) => {
+      removeKeyboard();
+      closeDialogAnimated(backdrop, dialog);
+      resolve(result);
+    };
+
     const replaceBtn = $('<button>')
       .text(t('dialog.replaceRegen'))
       .addClass('menu_button')
       .on('click', () => {
-        backdrop.remove();
-        dialog.remove();
-        resolve('replace-image');
+        closeAndResolve('replace-image');
       });
 
     const appendBtn = $('<button>')
       .text(t('dialog.appendRegen'))
       .addClass('menu_button')
       .on('click', () => {
-        backdrop.remove();
-        dialog.remove();
-        resolve('append-after-image');
+        closeAndResolve('append-after-image');
       });
 
     const cancelBtn = $('<button>')
       .text(t('dialog.cancel'))
       .addClass('menu_button')
       .on('click', () => {
-        backdrop.remove();
-        dialog.remove();
-        resolve(null);
+        closeAndResolve(null);
       });
 
     buttons.append(replaceBtn).append(appendBtn).append(cancelBtn);
     dialog.append(buttons);
 
-    // Append backdrop and dialog to body
-    $('body').append(backdrop).append(dialog);
-
     // Close on backdrop click
     backdrop.on('click', () => {
-      backdrop.remove();
-      dialog.remove();
-      resolve(null);
+      closeAndResolve(null);
     });
+
+    // Keyboard shortcuts: Escape→cancel (no Enter — 3 choices require explicit selection)
+    const removeKeyboard = attachDialogKeyboard(null, () => {
+      closeAndResolve(null);
+    });
+
+    // Append backdrop and dialog to body
+    $('body').append(backdrop).append(dialog);
   });
 }
 
