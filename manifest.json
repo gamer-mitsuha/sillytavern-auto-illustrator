@@ -11,6 +11,7 @@
     "auto_update": true,
     "i18n": {
         "en-us": "i18n/en-us.json",
-        "zh-cn": "i18n/zh-cn.json"
+        "zh-cn": "i18n/zh-cn.json",
+        "ru-ru": "i18n/ru-ru.json"
     }
 }

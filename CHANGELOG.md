@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Russian Localization (ru-ru)** - Added full Russian translation for all UI strings (settings, dialogs, toasts, gallery, modal viewer, streaming preview, placeholders) and registered the locale in `manifest.json`
+
 ### Fixed
 
 - **Image Click Handlers (Race Condition + Selector Bug + HTML Encoding)** - Fixed critical bug where click handlers failed to attach to images, especially failed generation placeholders
