@@ -789,6 +789,8 @@ Result:
 - AI generates normal response without prompt generation instructions
 - After response completes, separate API call generates image prompts
 - Context-aware: includes previous messages for better understanding
+- Includes the active character card (description, personality, scenario, and creator's notes) and the user persona as reference. Group chats include each enabled member's own card
+- When a character's description specifies dedicated NovelAI tags, the generation instructions require copying those tags verbatim and forbid adding extra appearance descriptions for that character (overriding default appearance-writing guidelines while still adding scene, lighting, and quality tags)
 - Uses LLM Prompt Model ID override when configured; blank follows the current SillyTavern model
 - Prompts inserted into message using context snippets (not byte offsets)
 - Chat history automatically pruned (removes prompt tags from future AI calls)
@@ -850,9 +852,11 @@ AI Response (normal, no prompt instructions):
 
 After Response Completes:
   - Separate API call made with:
+    * Active character card and user persona, when available
     * Previous 5 messages as context
     * Current response
     * LLM guidelines for frequency and writing
+    * Instruction to copy dedicated NovelAI tags from the character description verbatim instead of adding extra appearance descriptions
 
 LLM Returns:
   ```

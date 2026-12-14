@@ -1278,9 +1278,15 @@ function registerEventHandlers(): void {
 
   const MESSAGE_RECEIVED = context.eventTypes.MESSAGE_RECEIVED;
   context.eventSource.on(MESSAGE_RECEIVED, (messageId: number) => {
+    // Refresh context per message because SillyTavern copies characterId, groupId,
+    // name1, and name2 by value and reassigns chatMetadata on chat changes.
+    const currentContext = SillyTavern.getContext() ?? context;
     // Handle streaming finalization or non-streaming message processing
-    const messageReceived = handleMessageReceived(messageId, context, settings);
-
+    const messageReceived = handleMessageReceived(
+      messageId,
+      currentContext,
+      settings
+    );
     // Add image click handlers after message is received
     setTimeout(() => {
       addImageClickHandlers(settings);

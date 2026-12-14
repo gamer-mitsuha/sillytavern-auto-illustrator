@@ -3,6 +3,7 @@
  * Generates image prompts using a separate LLM call
  */
 
+import {buildCharacterReference} from '../character_reference';
 import {createLogger} from '../logger';
 import promptGenerationTemplate from '../presets/prompt_generation.md';
 import type {PromptSuggestion} from '../prompt_insertion';
@@ -203,12 +204,16 @@ export async function generatePromptsForMessage(
   );
 
   const contextMessageCount = settings.contextMessageCount || 10;
-  const userPrompt = buildUserPromptWithContext(
+  const messagePrompt = buildUserPromptWithContext(
     context,
     messageText,
     contextMessageCount,
     options.targetMessageId
   );
+  const characterReference = await buildCharacterReference(context);
+  const userPrompt = characterReference
+    ? `${characterReference}\n\n${messagePrompt}`
+    : messagePrompt;
 
   logger.debug('Calling LLM for prompt generation');
   logger.debug('Context message count:', contextMessageCount);

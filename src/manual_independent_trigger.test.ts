@@ -96,6 +96,7 @@ describe('manual_independent_trigger', () => {
     document.body.innerHTML = '';
     mockSessionManager = sessionManager as unknown as MockSessionManager;
     vi.clearAllMocks();
+    mockSillyTavern.getContext = vi.fn();
     mockSessionManager.isActive.mockReturnValue(false);
     vi.mocked(isIndependentApiGenerationPending).mockReturnValue(false);
     vi.mocked(runIndependentApiGenerationForMessage).mockResolvedValue({
@@ -275,5 +276,44 @@ describe('manual_independent_trigger', () => {
     expect(
       document.querySelector(`.${INDEPENDENT_MANUAL_TRIGGER_CLASS}`)
     ).toBeNull();
+  });
+
+  it('uses fresh SillyTavern.getContext() on click instead of mount-time snapshot', async () => {
+    const mountContext = {
+      ...createContext(),
+      characterId: 0,
+      name1: 'OldUser',
+      chatMetadata: {scenario: 'Old scenario'},
+    } as unknown as SillyTavernContext;
+    const freshContext = {
+      ...createContext(),
+      characterId: 1,
+      name1: 'Alex',
+      chatMetadata: {scenario: 'Current scenario'},
+    } as unknown as SillyTavernContext;
+    mockSillyTavern.getContext = vi.fn().mockReturnValue(mountContext);
+    appendMessageElement();
+
+    addIndependentApiManualTriggerButtons(createSettings());
+    const button = document.querySelector(
+      `.${INDEPENDENT_MANUAL_TRIGGER_CLASS}`
+    ) as HTMLButtonElement | null;
+    expect(button).not.toBeNull();
+
+    mockSillyTavern.getContext = vi.fn().mockReturnValue(freshContext);
+    button?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(isIndependentApiGenerationPending).toHaveBeenLastCalledWith(
+      0,
+      freshContext
+    );
+    expect(runIndependentApiGenerationForMessage).toHaveBeenCalledWith(
+      0,
+      freshContext,
+      createSettings(),
+      'manual'
+    );
   });
 });

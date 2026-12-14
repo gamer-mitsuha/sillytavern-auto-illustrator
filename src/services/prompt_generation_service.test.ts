@@ -534,5 +534,74 @@ REASONING: Target message only
         })
       );
     });
+
+    it('places the character card before context and keeps the tag instruction', async () => {
+      mockContext.characterId = 0;
+      mockContext.characters = [
+        {
+          name: 'Elena',
+          description: '1girl, elena, silver hair',
+        },
+      ];
+      vi.mocked(mockContext.generateRaw).mockResolvedValue(`---PROMPT---
+TEXT: target prompt
+INSERT_AFTER: Target
+INSERT_BEFORE: message
+REASONING: Target message only
+---END---`);
+
+      await generatePromptsForMessage(
+        'Target assistant message',
+        mockContext,
+        mockSettings
+      );
+
+      const request = vi.mocked(mockContext.generateRaw).mock.calls[0][0];
+      const prompt = String(request.prompt);
+      expect(prompt.indexOf('=== CHARACTERS ===')).toBeGreaterThanOrEqual(0);
+      expect(prompt.indexOf('=== CHARACTERS ===')).toBeLessThan(
+        prompt.indexOf('=== CONTEXT ===')
+      );
+      expect(prompt).toContain('## Elena');
+      expect(prompt).toContain('Description:\n1girl, elena, silver hair');
+      expect(request.systemPrompt).toContain(
+        '**Dedicated NovelAI Tags (Overrides Writing Guidelines for Appearance):**'
+      );
+      expect(request.systemPrompt).toContain(
+        'Copy those dedicated tags verbatim for that character.'
+      );
+      expect(request.systemPrompt).toContain(
+        'Subject count exception (multi-character scenes)'
+      );
+      expect(request.systemPrompt).toContain(
+        'this rule overrides the Character Details, Character Consistency, and multi-character appearance-description instructions'
+      );
+      expect(request.systemPrompt).toContain(
+        'The first prompt copies those tags verbatim without adding new appearance descriptions, then adds scene, lighting, and quality tags.'
+      );
+      expect(request.systemPrompt).not.toContain(
+        "Context provided Elena's appearance, which was used in the first prompt."
+      );
+    });
+
+    it('omits the character section when no card is available', async () => {
+      vi.mocked(mockContext.generateRaw).mockResolvedValue(`---PROMPT---
+TEXT: target prompt
+INSERT_AFTER: Target
+INSERT_BEFORE: message
+REASONING: Target message only
+---END---`);
+
+      await generatePromptsForMessage(
+        'Hello there.',
+        mockContext,
+        mockSettings
+      );
+
+      const request = vi.mocked(mockContext.generateRaw).mock.calls[0][0];
+      const prompt = String(request.prompt);
+      expect(prompt).not.toContain('=== CHARACTERS ===');
+      expect(prompt).toContain('=== CURRENT MESSAGE ===');
+    });
   });
 });
