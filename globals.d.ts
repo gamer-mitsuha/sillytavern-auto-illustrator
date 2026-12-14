@@ -76,6 +76,27 @@ declare global {
     chat_metadata: Record<string, any>; // Legacy alias
     characters: any[];
     this_chid: number;
+    characterId?: number | string | null;
+    groupId?: string | null;
+    groups?: Array<{
+      id?: string;
+      members?: string[];
+      disabled_members?: string[];
+    }>;
+    name1?: string;
+    name2?: string;
+    powerUserSettings?: {
+      persona_description?: string;
+    };
+    substituteParams?: (
+      content: string,
+      options?: {
+        name1Override?: string | null;
+        name2Override?: string | null;
+        replaceCharacterCard?: boolean;
+      }
+    ) => string;
+    getOneCharacter?: (avatarUrl: string) => Promise<void>;
     saveSettingsDebounced(): void;
     saveChat(): Promise<void>;
     saveMetadata?(): Promise<void>;

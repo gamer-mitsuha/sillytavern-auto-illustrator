@@ -109,7 +109,9 @@ export function attachIndependentApiManualTriggerButton(
     event.preventDefault();
     event.stopPropagation();
 
-    if (isManualTriggerBusy(messageId, context)) {
+    // Refresh context on click so persona, character, group, and chatMetadata reflect current state.
+    const activeContext = SillyTavern.getContext() ?? context;
+    if (isManualTriggerBusy(messageId, activeContext)) {
       toastr.warning(
         t('toast.manualIndependentAlreadyRunning'),
         t('extensionName')
@@ -124,11 +126,10 @@ export function attachIndependentApiManualTriggerButton(
     try {
       const result = await runIndependentApiGenerationForMessage(
         messageId,
-        context,
+        activeContext,
         settings,
         'manual'
       );
-
       if (result.status === 'started' || result.insertedCount > 0) {
         button.remove();
         return;
