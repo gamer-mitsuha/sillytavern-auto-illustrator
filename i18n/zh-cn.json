@@ -225,7 +225,7 @@
   "promptGen.model": "模型：{model}",
   "promptGen.modelDefault": "模型：当前 API 默认",
   "promptGen.streaming": "流式",
-  "promptGen.nonStreaming": "非流式（该 API 无流式通道）",
+  "promptGen.nonStreaming": "非流式",
   "promptGen.warning": "警告：{message}",
   "promptGen.warning.noPrompts": "LLM 未返回可用提示词（可能被拒绝或输出格式不符），请查看下方原始输出。",
   "promptGen.warning.noInsertedPrompts": "解析出 {count} 条提示词，但都无法插入消息。",

@@ -330,7 +330,7 @@ REASONING: Override model generated prompt
       );
       expect(
         mockContext.ChatCompletionService.sendRequest
-      ).toHaveBeenCalledWith(payload, true);
+      ).toHaveBeenCalledWith(payload, true, undefined);
     });
 
     it('should reject when generateRaw throws error', async () => {
@@ -623,6 +623,30 @@ REASONING: Target message only
       );
 
       expect(stages).toEqual(['preparing', 'requesting', 'parsing']);
+    });
+
+    it('forwards the abort signal through the LLM call', async () => {
+      const sendRequest = vi.fn().mockResolvedValue({
+        content:
+          '---PROMPT---\nTEXT: tag\nINSERT_AFTER: a\nINSERT_BEFORE: b\n---END---',
+      });
+      mockContext = {
+        mainApi: 'openai',
+        ChatCompletionService: {
+          presetToGeneratePayload: vi.fn().mockResolvedValue({}),
+          sendRequest,
+        },
+      } as unknown as SillyTavernContext;
+      const controller = new AbortController();
+
+      await generatePromptsForMessage(
+        'message text',
+        mockContext,
+        mockSettings,
+        {signal: controller.signal}
+      );
+
+      expect(sendRequest).toHaveBeenCalledWith({}, true, controller.signal);
     });
 
     it('reports diagnostics and raw response for refusal-style output', async () => {

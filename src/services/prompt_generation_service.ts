@@ -222,6 +222,8 @@ export interface PromptGenerationCallbacks {
 export interface GeneratePromptsForMessageOptions {
   targetMessageId?: number;
   callbacks?: PromptGenerationCallbacks;
+  /** Aborts the in-flight LLM request. */
+  signal?: AbortSignal;
 }
 
 export async function generatePromptsForMessage(
@@ -278,6 +280,7 @@ export async function generatePromptsForMessage(
       userPrompt,
       settings.llmPromptModelId,
       {
+        signal: options.signal,
         onTransport: info => callbacks?.onTransport?.(info),
         onStage: stage => callbacks?.onStage?.(stage),
         onDelta: (text, reasoning) => callbacks?.onDelta?.(text, reasoning),

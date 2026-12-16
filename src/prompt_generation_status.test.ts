@@ -36,12 +36,13 @@ describe('prompt_generation_status', () => {
         source: 'manual',
         stage: 'preparing',
         model: '',
-        streaming: false,
         output: '',
         reasoning: '',
         promptCount: 0,
         insertedCount: 0,
       });
+      // The transport is not resolved at run start.
+      expect(run?.streaming).toBeUndefined();
       expect(run?.startedAt).toBeGreaterThan(0);
       expect(run?.endedAt).toBeUndefined();
       expect(run?.outcome).toBeUndefined();

@@ -225,7 +225,7 @@
   "promptGen.model": "Model: {model}",
   "promptGen.modelDefault": "Model: current API default",
   "promptGen.streaming": "Streaming",
-  "promptGen.nonStreaming": "Non-streaming (this API has no streaming path)",
+  "promptGen.nonStreaming": "Non-streaming",
   "promptGen.warning": "Warning: {message}",
   "promptGen.warning.noPrompts": "The LLM returned no usable prompts (it may have refused or answered in the wrong format). See the raw output below.",
   "promptGen.warning.noInsertedPrompts": "Parsed {count} prompts but none could be inserted into the message.",

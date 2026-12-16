@@ -43,6 +43,7 @@ declare global {
       CHAT_CHANGED: string;
       GENERATION_ENDED: string;
       GENERATION_STARTED: string;
+      GENERATION_STOPPED: string;
       MESSAGE_EDITED: string;
       MESSAGE_RECEIVED: string;
       MESSAGE_UPDATED: string;
@@ -129,7 +130,7 @@ declare global {
       jsonSchema?: unknown;
     }): Promise<string>;
     mainApi?: string;
-    getChatCompletionModel?: () => string;
+    getChatCompletionModel?: () => string | null;
     chatCompletionSettings?: Record<string, unknown>;
     ChatCompletionService?: {
       presetToGeneratePayload(

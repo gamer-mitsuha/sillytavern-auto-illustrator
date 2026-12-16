@@ -15,6 +15,7 @@ import {
 const RENDER_INTERVAL_MS = 100;
 const ELAPSED_INTERVAL_MS = 1000;
 const AUTO_HIDE_DELAY_MS = 8000;
+const COPIED_FEEDBACK_MS = 2000;
 
 interface CardRefs {
   root: HTMLElement;
@@ -36,6 +37,7 @@ interface CardRefs {
   copyButton: HTMLElement;
   dismissButton: HTMLElement;
   autoHideTimer: ReturnType<typeof setTimeout> | undefined;
+  copiedResetTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 let initialized = false;
@@ -164,6 +166,7 @@ function buildCard(): CardRefs {
     copyButton,
     dismissButton,
     autoHideTimer: undefined,
+    copiedResetTimer: undefined,
   };
 }
 
@@ -231,12 +234,14 @@ function renderCard(run: PromptGenerationRun, card: CardRefs): void {
     seconds: elapsedSeconds,
   });
 
+  const modelLabel = run.model
+    ? t('promptGen.model', {model: run.model})
+    : t('promptGen.modelDefault');
+  // The transport label only renders once onTransport resolved it.
   card.meta.textContent =
-    (run.model
-      ? t('promptGen.model', {model: run.model})
-      : t('promptGen.modelDefault')) +
-    ' · ' +
-    (run.streaming ? t('promptGen.streaming') : t('promptGen.nonStreaming'));
+    run.streaming === undefined
+      ? modelLabel
+      : `${modelLabel} · ${run.streaming ? t('promptGen.streaming') : t('promptGen.nonStreaming')}`;
 
   if (run.warning) {
     card.warning.textContent = t('promptGen.warning', {message: run.warning});
@@ -274,8 +279,12 @@ function renderCard(run: PromptGenerationRun, card: CardRefs): void {
     card.reasoning.textContent = run.reasoning;
   }
 
-  card.copyButton.title = t('promptGen.copy');
-  card.copyButton.setAttribute('aria-label', t('promptGen.copy'));
+  const copyLabel =
+    card.copiedResetTimer !== undefined
+      ? t('promptGen.copied')
+      : t('promptGen.copy');
+  card.copyButton.title = copyLabel;
+  card.copyButton.setAttribute('aria-label', copyLabel);
   card.dismissButton.title = t('promptGen.dismiss');
   card.dismissButton.setAttribute('aria-label', t('promptGen.dismiss'));
 }
@@ -328,6 +337,7 @@ function render(): void {
   for (const [runId, card] of [...cards]) {
     if (!seen.has(runId)) {
       clearTimeout(card.autoHideTimer);
+      clearTimeout(card.copiedResetTimer);
       card.root.remove();
       cards.delete(runId);
     }
@@ -346,16 +356,24 @@ function render(): void {
   root.classList.toggle('is-visible', runs.length > 0);
 }
 
-function handleCopy(runId: string, button: HTMLElement): void {
-  const run = getPromptGenerationRuns().find(r => r.runId === runId);
-  const text = run?.output ?? '';
-  if (!navigator.clipboard?.writeText) {
+function handleCopy(runId: string): void {
+  const card = cards.get(runId);
+  const text =
+    getPromptGenerationRuns().find(run => run.runId === runId)?.output ?? '';
+  if (!card || !navigator.clipboard?.writeText) {
     return;
   }
   navigator.clipboard
     .writeText(text)
     .then(() => {
-      button.title = t('promptGen.copied');
+      if (cards.get(runId) !== card) {
+        return;
+      }
+      card.copiedResetTimer = setTimeout(() => {
+        card.copiedResetTimer = undefined;
+        scheduleRender();
+      }, COPIED_FEEDBACK_MS);
+      scheduleRender();
     })
     .catch(() => {
       // Clipboard may be unavailable (insecure context); ignore.
@@ -378,7 +396,7 @@ function handleClick(event: Event): void {
   }
   const action = actionButton.getAttribute('data-action');
   if (action === 'copy') {
-    handleCopy(runId, actionButton);
+    handleCopy(runId);
   } else if (action === 'dismiss') {
     dismissPromptGenerationRun(runId);
   }

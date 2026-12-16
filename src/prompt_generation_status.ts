@@ -28,7 +28,8 @@ export interface PromptGenerationRun {
   source: 'automatic' | 'manual';
   stage: PromptGenerationStage;
   model: string;
-  streaming: boolean;
+  /** Set once the transport is resolved (onTransport), not at run start. */
+  streaming?: boolean;
   startedAt: number;
   endedAt?: number;
   output: string;
@@ -78,7 +79,6 @@ export function startPromptGenerationRun(init: {
     source: init.source,
     stage: 'preparing',
     model: '',
-    streaming: false,
     startedAt: Date.now(),
     output: '',
     reasoning: '',

@@ -169,4 +169,59 @@ describe('prompt_generation_panel', () => {
       malicious
     );
   });
+
+  it('hides the transport label until the transport is resolved', async () => {
+    const runId = modules.status.startPromptGenerationRun({
+      messageId: 1,
+      source: 'manual',
+    });
+    modules.panel.initializePromptGenerationPanel();
+
+    const root = document.getElementById('ai-prompt-gen-panel');
+    expect(
+      root?.querySelector('.ai-prompt-gen-meta')?.textContent
+    ).not.toContain('promptGen.nonStreaming');
+
+    modules.status.updatePromptGenerationRun(runId, {
+      streaming: false,
+      model: 'kimi',
+    });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(root?.querySelector('.ai-prompt-gen-meta')?.textContent).toContain(
+      'promptGen.nonStreaming'
+    );
+  });
+
+  it('shows copied feedback on the copy button and restores it', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {writeText},
+      configurable: true,
+    });
+    const runId = modules.status.startPromptGenerationRun({
+      messageId: 1,
+      source: 'manual',
+    });
+    modules.status.updatePromptGenerationRun(runId, {
+      stage: 'streaming',
+      output: 'abc',
+      streaming: true,
+    });
+    modules.panel.initializePromptGenerationPanel();
+
+    const button = document.querySelector(
+      '[data-action="copy"]'
+    ) as HTMLButtonElement;
+    button.click();
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(button.title).toBe('promptGen.copied');
+    expect(button.getAttribute('aria-label')).toBe('promptGen.copied');
+
+    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(button.title).toBe('promptGen.copy');
+    expect(button.getAttribute('aria-label')).toBe('promptGen.copy');
+  });
 });

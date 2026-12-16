@@ -4,17 +4,21 @@
  *
  * Chat Completion APIs are requested with streaming enabled so callers can show
  * live output. Other APIs fall back to SillyTavern's non-streaming generateRaw.
- * When a streaming attempt fails or returns nothing, one non-streaming retry is
- * issued to capture the API's detailed error message.
+ * A failed stream surfaces its error directly (a deterministic HTTP failure
+ * would fail again). When a stream completes without any output, one
+ * non-streaming retry is issued to surface errors SillyTavern swallows
+ * mid-stream. Both requests honor an optional AbortSignal.
  */
 
 export interface LlmGenerationOptions {
   /** Cumulative text and reasoning after every streamed chunk. */
   onDelta?: (text: string, reasoning: string) => void;
-  /** Resolved transport, reported once before the request starts. */
+  /** Resolved transport; reported whenever it changes (request start, retry). */
   onTransport?: (info: {streaming: boolean; model: string}) => void;
   /** Request phase change. */
   onStage?: (stage: 'requesting' | 'streaming') => void;
+  /** Aborts the in-flight request; an aborted call never triggers the retry. */
+  signal?: AbortSignal;
 }
 
 type StreamChunk = {
@@ -27,12 +31,19 @@ function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new DOMException('Prompt generation aborted', 'AbortError');
+  }
+}
+
 async function requestChatCompletion(
   context: SillyTavernContext,
   systemPrompt: string,
   userPrompt: string,
   modelId: string,
-  stream: boolean
+  stream: boolean,
+  signal: AbortSignal | undefined
 ): Promise<
   {content: string; reasoning?: string} | (() => AsyncGenerator<StreamChunk>)
 > {
@@ -53,7 +64,7 @@ async function requestChatCompletion(
   }
 
   const payload = await service.presetToGeneratePayload({}, {}, override);
-  return service.sendRequest(payload, true);
+  return service.sendRequest(payload, true, signal);
 }
 
 export async function generateTextWithOptionalModelOverride(
@@ -81,6 +92,7 @@ export async function generateTextWithOptionalModelOverride(
     if (!context.generateRaw) {
       throw new Error('LLM generation not available');
     }
+    throwIfAborted(options.signal);
     options.onTransport?.({streaming: false, model: ''});
     options.onStage?.('requesting');
     return context.generateRaw({systemPrompt, prompt: userPrompt});
@@ -94,6 +106,7 @@ export async function generateTextWithOptionalModelOverride(
   const system = substitute(systemPrompt);
   const user = substitute(userPrompt);
 
+  throwIfAborted(options.signal);
   options.onTransport?.({streaming: true, model: resolvedModel});
   options.onStage?.('requesting');
 
@@ -106,7 +119,8 @@ export async function generateTextWithOptionalModelOverride(
       system,
       user,
       resolvedModel,
-      true
+      true,
+      options.signal
     );
     if (typeof result === 'function') {
       for await (const chunk of result()) {
@@ -133,41 +147,48 @@ export async function generateTextWithOptionalModelOverride(
     streamError = error;
   }
 
-  // Partial output already shown to the user: do not retry, surface the error.
+  // Surface stream errors directly: deterministic HTTP failures (400/401/429)
+  // would fail again, so retrying would only double-charge the API. Partial
+  // output already shown to the user is also surfaced this way.
+  if (streamError) {
+    throw streamError;
+  }
   if (streamedText.trim() !== '') {
-    if (streamError) {
-      throw streamError;
-    }
     return streamedText;
   }
 
-  // Streaming produced nothing (HTTP error, swallowed mid-stream API error, or
-  // empty output): retry once without streaming to get the API's real message.
+  // The stream completed with no text and no error (SillyTavern swallows some
+  // mid-stream API errors): retry once without streaming.
+  throwIfAborted(options.signal);
+  options.onTransport?.({streaming: false, model: resolvedModel});
+  options.onStage?.('requesting');
   try {
     const retry = await requestChatCompletion(
       context,
       system,
       user,
       resolvedModel,
-      false
+      false,
+      options.signal
     );
     if (typeof retry === 'function') {
       throw new Error(
-        'Prompt model override returned a streaming response unexpectedly'
+        'Chat Completion API returned a streaming response unexpectedly'
       );
     }
     const content = retry?.content ?? '';
     if (!content) {
       throw new Error('No message generated');
     }
+    options.onStage?.('streaming');
     options.onDelta?.(content, retry?.reasoning ?? '');
     return content;
   } catch (retryError) {
-    const streamMessage = streamError
-      ? toErrorMessage(streamError)
-      : 'empty response';
+    if (options.signal?.aborted) {
+      throw retryError;
+    }
     throw new Error(
-      `Streaming request failed: ${streamMessage}; non-streaming retry failed: ${toErrorMessage(retryError)}`
+      `Empty streaming response; non-streaming retry failed: ${toErrorMessage(retryError)}`
     );
   }
 }

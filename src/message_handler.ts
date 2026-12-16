@@ -21,6 +21,7 @@ import {getMetadata, saveMetadata} from './metadata';
 import {renderMessageUpdate} from './utils/message_renderer';
 import {attachRegenerationHandlers} from './manual_generation';
 import {
+  dismissPromptGenerationRun,
   failPromptGenerationRun,
   finishPromptGenerationRun,
   formatPromptGenerationError,
@@ -33,6 +34,7 @@ import {t} from './i18n';
 const logger = createLogger('MessageHandler');
 
 const independentApiGenerationInProgress = new WeakMap<object, Set<number>>();
+const promptGenerationAbortControllers = new Map<string, AbortController>();
 
 function getIndependentApiGenerationSet(
   context: SillyTavernContext
@@ -174,6 +176,7 @@ export type IndependentApiGenerationReason =
   | 'active-session'
   | 'prompt-generation-in-progress'
   | 'prompt-generation-failed'
+  | 'prompt-generation-aborted'
   | 'no-prompts'
   | 'no-inserted-prompts'
   | 'session-start-failed';
@@ -238,6 +241,8 @@ export async function runIndependentApiGenerationForMessage(
 
   pendingMessageIds.add(messageId);
   const runId = startPromptGenerationRun({messageId, source});
+  const abortController = new AbortController();
+  promptGenerationAbortControllers.set(runId, abortController);
 
   try {
     let prompts: PromptSuggestion[];
@@ -248,6 +253,7 @@ export async function runIndependentApiGenerationForMessage(
         settings,
         {
           targetMessageId: messageId,
+          signal: abortController.signal,
           callbacks: {
             onStage: stage => updatePromptGenerationRun(runId, {stage}),
             onTransport: info =>
@@ -264,6 +270,12 @@ export async function runIndependentApiGenerationForMessage(
         }
       );
     } catch (error) {
+      if (abortController.signal.aborted) {
+        // Chat switched or generation stopped; the run is already dismissed
+        // by the chat-change cleanup, so keep this silent.
+        dismissPromptGenerationRun(runId);
+        return emptyResult('skipped', 'prompt-generation-aborted');
+      }
       logger.error('LLM prompt generation failed:', error);
       const detail = formatPromptGenerationError(error);
       failPromptGenerationRun(runId, {
@@ -394,12 +406,17 @@ export async function runIndependentApiGenerationForMessage(
       appendedCount,
     };
   } catch (error) {
+    if (abortController.signal.aborted) {
+      dismissPromptGenerationRun(runId);
+      return emptyResult('skipped', 'prompt-generation-aborted');
+    }
     failPromptGenerationRun(runId, {
       stage: getPromptGenerationRun(runId)?.stage ?? 'preparing',
       message: formatPromptGenerationError(error),
     });
     throw error;
   } finally {
+    promptGenerationAbortControllers.delete(runId);
     pendingMessageIds.delete(messageId);
   }
 }
@@ -712,6 +729,23 @@ export function createEventHandlers(settings: AutoIllustratorSettings): {
       await handleGenerationEnded(messageId, context, settings);
     },
   };
+}
+
+/**
+ * Aborts all in-flight independent-API prompt generation requests.
+ * Called on chat switch and generation stop; late callbacks for dismissed
+ * runs are ignored by the status store.
+ */
+export function abortAllPromptGenerations(): void {
+  if (promptGenerationAbortControllers.size === 0) {
+    return;
+  }
+  const count = promptGenerationAbortControllers.size;
+  for (const controller of promptGenerationAbortControllers.values()) {
+    controller.abort();
+  }
+  promptGenerationAbortControllers.clear();
+  logger.info(`Aborted ${count} in-flight prompt generation request(s)`);
 }
 
 /**

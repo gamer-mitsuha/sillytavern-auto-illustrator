@@ -935,10 +935,10 @@ Result: Extension doesn't interfere with custom API calls
 - **Continues**: Extension remains functional
 
 **ERROR-LLM-PROMPT**: Independent API prompt generation failure
-- **User Sees**: Toast notification "Failed to generate image prompts. You can retry with the manual button."
+- **User Sees**: Toast notification "Failed to generate image prompts: {error detail}"; the status panel stays open showing the failing stage, the error message, and the raw LLM output
 - **System Logs**: Full LLM/network error details
 - **Recovery**: Message text remains unchanged without prompt tags, and the Independent API manual trigger remains available for retry
-- **Continues**: Extension remains functional
+- **Continues**: Extension remains functional; switching chats or stopping generation aborts the in-flight request and clears the panel
 
 **ERROR-SETTINGS**: Invalid settings detected
 - **User Sees**: No notification (auto-corrected)

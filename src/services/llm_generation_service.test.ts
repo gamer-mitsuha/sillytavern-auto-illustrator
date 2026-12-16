@@ -67,7 +67,7 @@ describe('llm_generation_service', () => {
         stream: true,
       }
     );
-    expect(sendRequest).toHaveBeenCalledWith(payload, true);
+    expect(sendRequest).toHaveBeenCalledWith(payload, true, undefined);
     expect(generateRaw).not.toHaveBeenCalled();
   });
 
@@ -184,24 +184,64 @@ describe('llm_generation_service', () => {
       ChatCompletionService: {presetToGeneratePayload, sendRequest},
     } as unknown as SillyTavernContext;
 
+    const transports: Array<{streaming: boolean; model: string}> = [];
+    const stages: Array<'requesting' | 'streaming'> = [];
     const result = await generateTextWithOptionalModelOverride(
       context,
       'sys',
       'user',
-      'kimi-k2.6'
+      'kimi-k2.6',
+      {
+        onTransport: info => transports.push(info),
+        onStage: stage => stages.push(stage),
+      }
     );
 
     expect(result).toBe('retry content');
+    expect(transports).toEqual([
+      {streaming: true, model: 'kimi-k2.6'},
+      {streaming: false, model: 'kimi-k2.6'},
+    ]);
+    expect(stages).toEqual([
+      'requesting',
+      'streaming',
+      'requesting',
+      'streaming',
+    ]);
     expect(presetCalls).toHaveLength(2);
     expect(presetCalls[0]).toMatchObject({stream: true});
     expect(presetCalls[1]).toMatchObject({stream: false});
     expect(sendRequest).toHaveBeenCalledTimes(2);
   });
 
-  it('combines stream and retry error messages when both fail', async () => {
+  it('throws the original stream error without a non-streaming retry', async () => {
     const sendRequest = vi
       .fn()
-      .mockRejectedValueOnce(new Error('stream http 500'))
+      .mockRejectedValueOnce(new Error('stream http 500'));
+    const context = {
+      mainApi: 'openai',
+      generateRaw: vi.fn(),
+      ChatCompletionService: {
+        presetToGeneratePayload: vi.fn().mockResolvedValue({}),
+        sendRequest,
+      },
+    } as unknown as SillyTavernContext;
+
+    await expect(
+      generateTextWithOptionalModelOverride(context, 'sys', 'user', 'kimi-k2.6')
+    ).rejects.toThrow('stream http 500');
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an empty streaming response when the non-streaming retry fails', async () => {
+    const sendRequest = vi
+      .fn()
+      .mockImplementationOnce(
+        async () => () =>
+          (async function* () {
+            yield {text: '', swipes: [], state: {reasoning: ''}};
+          })()
+      )
       .mockRejectedValueOnce(new Error('api detail message'));
     const context = {
       mainApi: 'openai',
@@ -215,7 +255,7 @@ describe('llm_generation_service', () => {
     await expect(
       generateTextWithOptionalModelOverride(context, 'sys', 'user', 'kimi-k2.6')
     ).rejects.toThrow(
-      'Streaming request failed: stream http 500; non-streaming retry failed: api detail message'
+      'Empty streaming response; non-streaming retry failed: api detail message'
     );
   });
 
@@ -239,6 +279,84 @@ describe('llm_generation_service', () => {
     await expect(
       generateTextWithOptionalModelOverride(context, 'sys', 'user', 'kimi-k2.6')
     ).rejects.toThrow('mid-stream failure');
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes the abort signal to sendRequest', async () => {
+    const sendRequest = vi.fn().mockResolvedValue(() =>
+      (async function* () {
+        yield {text: 'ok', swipes: [], state: {reasoning: ''}};
+      })()
+    );
+    const context = {
+      mainApi: 'openai',
+      generateRaw: vi.fn(),
+      ChatCompletionService: {
+        presetToGeneratePayload: vi.fn().mockResolvedValue({}),
+        sendRequest,
+      },
+    } as unknown as SillyTavernContext;
+    const controller = new AbortController();
+
+    await generateTextWithOptionalModelOverride(context, 'sys', 'user', '', {
+      signal: controller.signal,
+    });
+
+    expect(sendRequest).toHaveBeenCalledWith({}, true, controller.signal);
+  });
+
+  it('throws before requesting when the signal is already aborted', async () => {
+    const sendRequest = vi.fn();
+    const context = {
+      mainApi: 'openai',
+      generateRaw: vi.fn(),
+      ChatCompletionService: {
+        presetToGeneratePayload: vi.fn().mockResolvedValue({}),
+        sendRequest,
+      },
+    } as unknown as SillyTavernContext;
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      generateTextWithOptionalModelOverride(
+        context,
+        'sys',
+        'user',
+        'kimi-k2.6',
+        {signal: controller.signal}
+      )
+    ).rejects.toThrow('Prompt generation aborted');
+    expect(sendRequest).not.toHaveBeenCalled();
+  });
+
+  it('does not retry after the signal is aborted mid-stream', async () => {
+    const controller = new AbortController();
+    const sendRequest = vi.fn().mockImplementationOnce(async () => {
+      controller.abort();
+      return () =>
+        (async function* () {
+          yield {text: '', swipes: [], state: {reasoning: ''}};
+        })();
+    });
+    const context = {
+      mainApi: 'openai',
+      generateRaw: vi.fn(),
+      ChatCompletionService: {
+        presetToGeneratePayload: vi.fn().mockResolvedValue({}),
+        sendRequest,
+      },
+    } as unknown as SillyTavernContext;
+
+    await expect(
+      generateTextWithOptionalModelOverride(
+        context,
+        'sys',
+        'user',
+        'kimi-k2.6',
+        {signal: controller.signal}
+      )
+    ).rejects.toThrow('Prompt generation aborted');
     expect(sendRequest).toHaveBeenCalledTimes(1);
   });
 

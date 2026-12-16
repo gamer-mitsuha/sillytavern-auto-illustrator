@@ -12,6 +12,7 @@ import {
   type Mock,
 } from 'vitest';
 import {
+  abortAllPromptGenerations,
   handleStreamTokenStarted,
   handleMessageReceived,
   handleGenerationEnded,
@@ -519,6 +520,35 @@ describe('Message Handler V2', () => {
         outcome: 'warning',
         warning: 'promptGen.warning.noPrompts',
       });
+    });
+
+    it('dismisses the run without a toast when generation is aborted', async () => {
+      vi.mocked(generatePromptsForMessage).mockImplementation(
+        (_text, _context, _settings, options) =>
+          new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          })
+      );
+
+      const run = runIndependentApiGenerationForMessage(
+        1,
+        mockContext,
+        mockSettings,
+        'automatic'
+      );
+      await Promise.resolve();
+      abortAllPromptGenerations();
+
+      const result = await run;
+
+      expect(result).toMatchObject({
+        status: 'skipped',
+        reason: 'prompt-generation-aborted',
+      });
+      expect(getPromptGenerationRuns()).toHaveLength(0);
+      expect(global.toastr.warning).not.toHaveBeenCalled();
     });
   });
 

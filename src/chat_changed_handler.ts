@@ -6,7 +6,7 @@
  *
  * Execution Order:
  * 1. Load fresh metadata from new chat
- * 2. Cancel all active streaming sessions
+ * 2. Cancel all active streaming sessions and abort in-flight prompt generations
  * 3. Execute UI/settings operations (clear state, reload settings, update UI)
  * 4. Reload gallery widget for new chat
  */
@@ -15,6 +15,7 @@ import {createLogger} from './logger';
 import {loadMetadataFromContext} from './metadata';
 import {sessionManager} from './session_manager';
 import {executeChatChangeOperations} from './chat_change_operations';
+import {abortAllPromptGenerations} from './message_handler';
 import {reloadGalleryForNewChat} from './gallery_widget';
 
 const logger = createLogger('ChatChangedHandler');
@@ -33,8 +34,14 @@ function handleChatChanged(): void {
     logger.debug('1. Loading fresh metadata from new chat');
     loadMetadataFromContext();
 
-    // Step 2: Cancel all active streaming sessions
-    logger.debug('2. Cancelling all active streaming sessions');
+    // Step 2: Cancel all active streaming sessions and in-flight prompt generations
+    logger.debug(
+      '2. Cancelling all active streaming sessions and prompt generations'
+    );
+    // Abort in-flight independent-API prompt generation requests; their runs
+    // are dismissed later by executeChatChangeOperations.
+    abortAllPromptGenerations();
+
     const activeSessions = sessionManager.getAllSessions();
     if (activeSessions.length > 0) {
       logger.info(`Cancelling ${activeSessions.length} active sessions`);

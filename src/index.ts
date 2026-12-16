@@ -11,6 +11,7 @@ import {
 import {sessionManager} from './session_manager';
 // metadata functions imported where needed
 import {
+  abortAllPromptGenerations,
   handleStreamTokenStarted,
   handleMessageReceived,
   handleGenerationEnded,
@@ -1339,6 +1340,12 @@ function registerEventHandlers(): void {
 
     // Run final reconciliation as a safety check
     handleGenerationEnded(messageId, context, settings);
+  });
+
+  // Abort in-flight independent-API prompt generation when the user stops
+  const GENERATION_STOPPED = context.eventTypes.GENERATION_STOPPED;
+  context.eventSource.on(GENERATION_STOPPED, () => {
+    abortAllPromptGenerations();
   });
 
   // Chat history pruning and meta-prompt injection
