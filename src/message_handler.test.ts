@@ -23,6 +23,10 @@ import {
 import {generatePromptsForMessage} from './services/prompt_generation_service';
 import {insertPromptTagsWithContext} from './prompt_insertion';
 import {saveMetadata} from './metadata';
+import {
+  dismissAllPromptGenerationRuns,
+  getPromptGenerationRuns,
+} from './prompt_generation_status';
 
 type MockSessionManager = {
   startStreamingSession: Mock;
@@ -199,7 +203,13 @@ describe('Message Handler V2', () => {
         'Message 1',
         mockContext,
         mockSettings,
-        {targetMessageId: 1}
+        expect.objectContaining({
+          targetMessageId: 1,
+          callbacks: expect.objectContaining({
+            onStage: expect.any(Function),
+            onDelta: expect.any(Function),
+          }),
+        })
       );
       expect(mockContext.chat[1].mes).toBe(
         'Message <!--img-prompt="forest, moonlight"--> 1'
@@ -241,7 +251,7 @@ describe('Message Handler V2', () => {
         reason: 'prompt-generation-failed',
       });
       expect(toastr.warning).toHaveBeenCalledWith(
-        'toast.llmPromptGenerationFailed',
+        'toast.llmPromptGenerationFailedDetail',
         'extensionName'
       );
       expect(mockSessionManager.startStreamingSession).not.toHaveBeenCalled();
@@ -426,6 +436,89 @@ describe('Message Handler V2', () => {
       await newRun;
 
       expect(isIndependentApiGenerationPending(1, newContext)).toBe(false);
+    });
+  });
+
+  describe('prompt generation status runs', () => {
+    beforeEach(() => {
+      mockSettings.promptGenerationMode = 'independent-api';
+      dismissAllPromptGenerationRuns();
+    });
+
+    afterEach(() => {
+      dismissAllPromptGenerationRuns();
+    });
+
+    it('records a successful run with inserted counts', async () => {
+      vi.mocked(generatePromptsForMessage).mockResolvedValue([
+        {
+          text: 'forest, moonlight',
+          insertAfter: 'Message',
+          insertBefore: '1',
+          reasoning: 'visual scene',
+        },
+      ]);
+      vi.mocked(insertPromptTagsWithContext).mockReturnValue({
+        updatedText: 'Message <!--img-prompt="forest, moonlight"--> 1',
+        insertedCount: 1,
+        failedSuggestions: [],
+      });
+
+      await runIndependentApiGenerationForMessage(
+        1,
+        mockContext,
+        mockSettings,
+        'manual'
+      );
+
+      const runs = getPromptGenerationRuns();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({
+        stage: 'done',
+        outcome: 'success',
+        promptCount: 1,
+        insertedCount: 1,
+      });
+    });
+
+    it('records a failed run with the error message and current stage', async () => {
+      vi.mocked(generatePromptsForMessage).mockRejectedValue(
+        new Error('LLM error')
+      );
+
+      await runIndependentApiGenerationForMessage(
+        1,
+        mockContext,
+        mockSettings,
+        'manual'
+      );
+
+      const runs = getPromptGenerationRuns();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({
+        stage: 'failed',
+        outcome: 'failed',
+        failure: {stage: 'preparing', message: 'LLM error'},
+      });
+    });
+
+    it('records a warning run when no prompts are generated', async () => {
+      vi.mocked(generatePromptsForMessage).mockResolvedValue([]);
+
+      await runIndependentApiGenerationForMessage(
+        1,
+        mockContext,
+        mockSettings,
+        'manual'
+      );
+
+      const runs = getPromptGenerationRuns();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({
+        stage: 'done',
+        outcome: 'warning',
+        warning: 'promptGen.warning.noPrompts',
+      });
     });
   });
 

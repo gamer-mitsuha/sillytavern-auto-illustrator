@@ -7,6 +7,7 @@ import {
   isIndependentApiGenerationPending,
   runIndependentApiGenerationForMessage,
 } from './message_handler';
+import {formatPromptGenerationError} from './prompt_generation_status';
 
 const logger = createLogger('ManualIndependentTrigger');
 
@@ -136,7 +137,12 @@ export function attachIndependentApiManualTriggerButton(
       }
     } catch (error) {
       logger.error('Unexpected Independent API manual trigger error:', error);
-      toastr.warning(t('toast.llmPromptGenerationFailed'), t('extensionName'));
+      toastr.warning(
+        t('toast.llmPromptGenerationFailedDetail', {
+          message: formatPromptGenerationError(error),
+        }),
+        t('extensionName')
+      );
     }
 
     button.disabled = false;

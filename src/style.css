@@ -2375,3 +2375,125 @@ img[data-failed-placeholder='true']:hover {
   border-color: #ff6b6b;
   transform: scale(1.05);
 }
+
+/* ============================================
+   Prompt Generation Status Panel
+   ============================================ */
+
+.ai-prompt-gen-panel {
+  position: fixed;
+  right: 1rem;
+  bottom: 6rem;
+  z-index: 120; /* Above streaming preview (110), below dialogs (9999+) */
+  width: min(520px, 92vw);
+  max-height: 60vh;
+  overflow-y: auto;
+  display: none;
+  flex-direction: column;
+  gap: 0.5rem;
+  pointer-events: auto;
+  font-size: 0.85rem;
+  color: #ffffff;
+}
+
+.ai-prompt-gen-panel.is-visible {
+  display: flex;
+}
+
+.ai-prompt-gen-panel [hidden] {
+  display: none !important;
+}
+
+.ai-prompt-gen-run {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.75rem 1rem;
+  background: linear-gradient(
+    135deg,
+    rgba(40, 40, 55, 0.95) 0%,
+    rgba(30, 30, 45, 0.95) 100%
+  );
+  border: 1.5px solid rgba(139, 92, 246, 0.6);
+  border-radius: 12px;
+  backdrop-filter: blur(16px) saturate(180%);
+  box-shadow:
+    0 8px 32px rgba(0, 0, 0, 0.4),
+    0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+}
+
+.ai-prompt-gen-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.ai-prompt-gen-title {
+  flex: 1;
+  font-weight: 600;
+}
+
+.ai-prompt-gen-stage {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: #c4b5fd;
+}
+
+.ai-prompt-gen-stage.is-done {
+  color: #4ade80;
+}
+
+.ai-prompt-gen-stage.is-failed {
+  color: #f87171;
+}
+
+.ai-prompt-gen-elapsed,
+.ai-prompt-gen-meta,
+.ai-prompt-gen-diagnostics {
+  color: rgba(255, 255, 255, 0.65);
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-prompt-gen-actions {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.ai-prompt-gen-warning {
+  color: #fbbf24;
+}
+
+.ai-prompt-gen-error {
+  border-left: 3px solid #f87171;
+  padding-left: 0.5rem;
+  color: #fca5a5;
+}
+
+.ai-prompt-gen-error-message {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ai-prompt-gen-output-label,
+.ai-prompt-gen-reasoning-label {
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.ai-prompt-gen-output,
+.ai-prompt-gen-reasoning {
+  margin: 0;
+  padding: 0.5rem;
+  max-height: 240px;
+  overflow-y: auto;
+  background: rgba(0, 0, 0, 0.35);
+  border-radius: 6px;
+  font-family: monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ai-prompt-gen-reasoning {
+  max-height: 120px;
+  color: rgba(255, 255, 255, 0.75);
+}

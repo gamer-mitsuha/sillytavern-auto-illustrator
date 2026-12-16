@@ -20,6 +20,14 @@ import {reconcileMessage} from './reconciliation';
 import {getMetadata, saveMetadata} from './metadata';
 import {renderMessageUpdate} from './utils/message_renderer';
 import {attachRegenerationHandlers} from './manual_generation';
+import {
+  failPromptGenerationRun,
+  finishPromptGenerationRun,
+  formatPromptGenerationError,
+  getPromptGenerationRun,
+  startPromptGenerationRun,
+  updatePromptGenerationRun,
+} from './prompt_generation_status';
 import {t} from './i18n';
 
 const logger = createLogger('MessageHandler');
@@ -229,6 +237,7 @@ export async function runIndependentApiGenerationForMessage(
   }
 
   pendingMessageIds.add(messageId);
+  const runId = startPromptGenerationRun({messageId, source});
 
   try {
     let prompts: PromptSuggestion[];
@@ -237,11 +246,34 @@ export async function runIndependentApiGenerationForMessage(
         message.mes || '',
         context,
         settings,
-        {targetMessageId: messageId}
+        {
+          targetMessageId: messageId,
+          callbacks: {
+            onStage: stage => updatePromptGenerationRun(runId, {stage}),
+            onTransport: info =>
+              updatePromptGenerationRun(runId, {
+                model: info.model,
+                streaming: info.streaming,
+              }),
+            onDelta: (output, reasoning) =>
+              updatePromptGenerationRun(runId, {output, reasoning}),
+            onRawResponse: output => updatePromptGenerationRun(runId, {output}),
+            onDiagnostics: diagnostics =>
+              updatePromptGenerationRun(runId, {diagnostics}),
+          },
+        }
       );
     } catch (error) {
       logger.error('LLM prompt generation failed:', error);
-      toastr.warning(t('toast.llmPromptGenerationFailed'), t('extensionName'));
+      const detail = formatPromptGenerationError(error);
+      failPromptGenerationRun(runId, {
+        stage: getPromptGenerationRun(runId)?.stage ?? 'requesting',
+        message: detail,
+      });
+      toastr.warning(
+        t('toast.llmPromptGenerationFailedDetail', {message: detail}),
+        t('extensionName')
+      );
       return emptyResult('failed', 'prompt-generation-failed');
     }
 
@@ -250,10 +282,20 @@ export async function runIndependentApiGenerationForMessage(
       if (source === 'manual') {
         toastr.warning(t('toast.noPromptsGenerated'), t('extensionName'));
       }
+      finishPromptGenerationRun(runId, {
+        outcome: 'warning',
+        promptCount: 0,
+        insertedCount: 0,
+        warning: t('promptGen.warning.noPrompts'),
+      });
       return emptyResult('skipped', 'no-prompts');
     }
 
     logger.info(`LLM generated ${prompts.length} prompts`);
+    updatePromptGenerationRun(runId, {
+      stage: 'inserting',
+      promptCount: prompts.length,
+    });
 
     const tagTemplate =
       settings.promptDetectionPatterns[0] || '<!--img-prompt="{PROMPT}"-->';
@@ -288,12 +330,15 @@ export async function runIndependentApiGenerationForMessage(
     const appendedCount = insertionResult.failedSuggestions.length;
     if (totalInserted === 0) {
       logger.warn('No prompts generated or inserted');
-      toastr.warning(
-        source === 'manual'
-          ? t('toast.noPromptsGenerated')
-          : t('toast.llmPromptGenerationFailed'),
-        t('extensionName')
-      );
+      toastr.warning(t('toast.noPromptsGenerated'), t('extensionName'));
+      finishPromptGenerationRun(runId, {
+        outcome: 'warning',
+        promptCount: prompts.length,
+        insertedCount: 0,
+        warning: t('promptGen.warning.noInsertedPrompts', {
+          count: prompts.length,
+        }),
+      });
       return {
         status: 'skipped',
         reason: 'no-inserted-prompts',
@@ -318,6 +363,10 @@ export async function runIndependentApiGenerationForMessage(
         error
       );
       toastr.warning(t('toast.failedToGenerate'), t('extensionName'));
+      failPromptGenerationRun(runId, {
+        stage: 'inserting',
+        message: formatPromptGenerationError(error),
+      });
       return {
         status: 'failed',
         reason: 'session-start-failed',
@@ -331,6 +380,12 @@ export async function runIndependentApiGenerationForMessage(
       toastr.info(t('toast.manualIndependentStarted'), t('extensionName'));
     }
 
+    finishPromptGenerationRun(runId, {
+      outcome: 'success',
+      promptCount: prompts.length,
+      insertedCount: totalInserted,
+    });
+
     return {
       status: 'started',
       reason: 'started',
@@ -338,6 +393,12 @@ export async function runIndependentApiGenerationForMessage(
       insertedCount: totalInserted,
       appendedCount,
     };
+  } catch (error) {
+    failPromptGenerationRun(runId, {
+      stage: getPromptGenerationRun(runId)?.stage ?? 'preparing',
+      message: formatPromptGenerationError(error),
+    });
+    throw error;
   } finally {
     pendingMessageIds.delete(messageId);
   }

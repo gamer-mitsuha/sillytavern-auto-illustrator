@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **NAI 5 Full Meta Prompt Preset** - Added a predefined "NAI 5 Full" preset (next to "NAI 4.5 Full") with prompt guidance for NovelAI Diffusion V5: new complexity tags (`high complexity` recommended), alpha transparency tags, visual novel style tags, up to 22 characters per scene with the pipe `|` multi-character syntax, and V5 token budget notes.
 
+- **LLM Prompt Generation Status Panel** - Independent API prompt generation now shows a floating status panel (bottom-right) during the LLM request: stage progress, elapsed time, model, and live streaming output. Failures and model refusals keep the panel open with the failing stage, the API's detailed error (via an automatic non-streaming retry that captures it), and the raw LLM output for diagnosis; successful runs auto-collapse after 8 seconds. Switching chats clears the panel.
+
 ### Fixed
 
 - **Independent API Chat Switching** - Scoped pending Independent API prompt generation by chat so slow prompt requests no longer block manual or automatic retries for the same message index after switching chats.

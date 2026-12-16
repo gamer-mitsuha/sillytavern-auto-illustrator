@@ -129,6 +129,7 @@ declare global {
       jsonSchema?: unknown;
     }): Promise<string>;
     mainApi?: string;
+    getChatCompletionModel?: () => string;
     chatCompletionSettings?: Record<string, unknown>;
     ChatCompletionService?: {
       presetToGeneratePayload(
@@ -141,7 +142,12 @@ declare global {
         extractData?: boolean,
         signal?: AbortSignal | null
       ): Promise<
-        {content: string; reasoning?: string} | (() => AsyncGenerator<unknown>)
+        | {content: string; reasoning?: string}
+        | (() => AsyncGenerator<{
+            text?: string;
+            swipes?: string[];
+            state?: {reasoning?: string};
+          }>)
       >;
     };
   }
