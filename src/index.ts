@@ -11,6 +11,7 @@ import {
 import {sessionManager} from './session_manager';
 // metadata functions imported where needed
 import {
+  abortAllPromptGenerations,
   handleStreamTokenStarted,
   handleMessageReceived,
   handleGenerationEnded,
@@ -60,6 +61,7 @@ import {StreamingPreviewWidget} from './streaming_preview_widget';
 import {isIndependentApiMode} from './mode_utils';
 import {initializeChatChangedHandler} from './chat_changed_handler';
 import {initializeChatChangeOperations} from './chat_change_operations';
+import {initializePromptGenerationPanel} from './prompt_generation_panel';
 
 const logger = createLogger('Main');
 
@@ -1340,6 +1342,12 @@ function registerEventHandlers(): void {
     handleGenerationEnded(messageId, context, settings);
   });
 
+  // Abort in-flight independent-API prompt generation when the user stops
+  const GENERATION_STOPPED = context.eventTypes.GENERATION_STOPPED;
+  context.eventSource.on(GENERATION_STOPPED, () => {
+    abortAllPromptGenerations();
+  });
+
   // Chat history pruning and meta-prompt injection
   const CHAT_COMPLETION_PROMPT_READY =
     context.eventTypes.CHAT_COMPLETION_PROMPT_READY;
@@ -1475,6 +1483,11 @@ function initialize(): void {
   if (settings.enabled) {
     // SessionManager is already a singleton, no initialization needed
     logger.info('SessionManager ready (singleton)');
+
+    // Initialize the prompt generation status panel (independent of widget
+    // visibility settings - it only renders when runs are active)
+    initializePromptGenerationPanel();
+    logger.info('Initialized prompt generation status panel');
 
     // Initialize progress widget if enabled (connects to progressManager via events)
     if (settings.showProgressWidget) {

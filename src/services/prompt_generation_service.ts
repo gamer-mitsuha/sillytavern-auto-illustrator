@@ -69,9 +69,18 @@ ${currentMessageText}`;
  * ---END---
  *
  * @param llmResponse - Raw LLM response text
- * @returns Array of parsed prompt suggestions, or empty array if parsing fails
+ * @returns Parsed suggestions plus diagnostics for the status panel
  */
-function parsePromptSuggestions(llmResponse: string): PromptSuggestion[] {
+function parsePromptSuggestions(llmResponse: string): {
+  suggestions: PromptSuggestion[];
+  diagnostics: PromptParseDiagnostics;
+} {
+  const diagnostics: PromptParseDiagnostics = {
+    hasPromptMarker: false,
+    blockCount: 0,
+    validCount: 0,
+    skipped: [],
+  };
   try {
     // Strip markdown code blocks if present
     let cleanedResponse = llmResponse.trim();
@@ -80,6 +89,7 @@ function parsePromptSuggestions(llmResponse: string): PromptSuggestion[] {
       cleanedResponse = cleanedResponse.replace(/\n?```\s*$/, '');
       cleanedResponse = cleanedResponse.trim();
     }
+    diagnostics.hasPromptMarker = cleanedResponse.includes('---PROMPT---');
 
     // Split by ---PROMPT--- delimiter
     const promptBlocks = cleanedResponse.split('---PROMPT---');
@@ -90,6 +100,7 @@ function parsePromptSuggestions(llmResponse: string): PromptSuggestion[] {
       if (!block.trim() || !block.includes('TEXT:')) {
         continue;
       }
+      diagnostics.blockCount += 1;
 
       // Stop at ---END--- marker if present
       const blockContent = block.split('---END---')[0];
@@ -110,6 +121,11 @@ function parsePromptSuggestions(llmResponse: string): PromptSuggestion[] {
           `Skipping prompt block with missing required fields: ${missingFields.join(', ')}`
         );
         logger.debug('Block content preview:', blockContent.substring(0, 200));
+        diagnostics.skipped.push({
+          reason: 'missing-fields',
+          fields: missingFields,
+          preview: blockContent.substring(0, 200),
+        });
         continue;
       }
 
@@ -128,6 +144,11 @@ function parsePromptSuggestions(llmResponse: string): PromptSuggestion[] {
           `Skipping prompt block with empty fields: ${emptyFields.join(', ')}`
         );
         logger.debug('Block content preview:', blockContent.substring(0, 200));
+        diagnostics.skipped.push({
+          reason: 'empty-fields',
+          fields: emptyFields,
+          preview: blockContent.substring(0, 200),
+        });
         continue;
       }
 
@@ -142,11 +163,14 @@ function parsePromptSuggestions(llmResponse: string): PromptSuggestion[] {
     logger.info(
       `Parsed ${validSuggestions.length} valid suggestions from LLM response`
     );
-    return validSuggestions;
+    diagnostics.validCount = validSuggestions.length;
+    return {suggestions: validSuggestions, diagnostics};
   } catch (error) {
     logger.error('Failed to parse LLM response:', error);
     logger.debug('Raw response:', llmResponse);
-    return [];
+    diagnostics.parseError =
+      error instanceof Error ? error.message : String(error);
+    return {suggestions: [], diagnostics};
   }
 }
 
@@ -173,8 +197,33 @@ function parsePromptSuggestions(llmResponse: string): PromptSuggestion[] {
  * //   insertBefore: "under the pale"
  * // }]
  */
+export interface PromptParseDiagnostics {
+  hasPromptMarker: boolean;
+  blockCount: number;
+  validCount: number;
+  skipped: Array<{
+    reason: 'missing-fields' | 'empty-fields';
+    fields: string[];
+    preview: string;
+  }>;
+  parseError?: string;
+}
+
+export interface PromptGenerationCallbacks {
+  onStage?: (
+    stage: 'preparing' | 'requesting' | 'streaming' | 'parsing'
+  ) => void;
+  onTransport?: (info: {streaming: boolean; model: string}) => void;
+  onDelta?: (text: string, reasoning: string) => void;
+  onRawResponse?: (raw: string) => void;
+  onDiagnostics?: (diagnostics: PromptParseDiagnostics) => void;
+}
+
 export interface GeneratePromptsForMessageOptions {
   targetMessageId?: number;
+  callbacks?: PromptGenerationCallbacks;
+  /** Aborts the in-flight LLM request. */
+  signal?: AbortSignal;
 }
 
 export async function generatePromptsForMessage(
@@ -183,6 +232,8 @@ export async function generatePromptsForMessage(
   settings: AutoIllustratorSettings,
   options: GeneratePromptsForMessageOptions = {}
 ): Promise<PromptSuggestion[]> {
+  const callbacks = options.callbacks;
+  callbacks?.onStage?.('preparing');
   logger.info('Generating image prompts using separate LLM call');
   logger.debug(`Message length: ${messageText.length} characters`);
 
@@ -227,7 +278,13 @@ export async function generatePromptsForMessage(
       context,
       systemPrompt,
       userPrompt,
-      settings.llmPromptModelId
+      settings.llmPromptModelId,
+      {
+        signal: options.signal,
+        onTransport: info => callbacks?.onTransport?.(info),
+        onStage: stage => callbacks?.onStage?.(stage),
+        onDelta: (text, reasoning) => callbacks?.onDelta?.(text, reasoning),
+      }
     );
 
     logger.debug('LLM response received');
@@ -238,7 +295,10 @@ export async function generatePromptsForMessage(
   }
 
   // Parse response
-  const suggestions = parsePromptSuggestions(llmResponse);
+  callbacks?.onRawResponse?.(llmResponse);
+  callbacks?.onStage?.('parsing');
+  const {suggestions, diagnostics} = parsePromptSuggestions(llmResponse);
+  callbacks?.onDiagnostics?.(diagnostics);
 
   if (suggestions.length === 0) {
     logger.warn('LLM returned no valid suggestions');

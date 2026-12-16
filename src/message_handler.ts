@@ -20,11 +20,22 @@ import {reconcileMessage} from './reconciliation';
 import {getMetadata, saveMetadata} from './metadata';
 import {renderMessageUpdate} from './utils/message_renderer';
 import {attachRegenerationHandlers} from './manual_generation';
+import {htmlEncode} from './utils/dom_utils';
+import {
+  dismissPromptGenerationRun,
+  failPromptGenerationRun,
+  finishPromptGenerationRun,
+  formatPromptGenerationError,
+  getPromptGenerationRun,
+  startPromptGenerationRun,
+  updatePromptGenerationRun,
+} from './prompt_generation_status';
 import {t} from './i18n';
 
 const logger = createLogger('MessageHandler');
 
 const independentApiGenerationInProgress = new WeakMap<object, Set<number>>();
+const promptGenerationAbortControllers = new Map<string, AbortController>();
 
 function getIndependentApiGenerationSet(
   context: SillyTavernContext
@@ -166,6 +177,7 @@ export type IndependentApiGenerationReason =
   | 'active-session'
   | 'prompt-generation-in-progress'
   | 'prompt-generation-failed'
+  | 'prompt-generation-aborted'
   | 'no-prompts'
   | 'no-inserted-prompts'
   | 'session-start-failed';
@@ -229,6 +241,9 @@ export async function runIndependentApiGenerationForMessage(
   }
 
   pendingMessageIds.add(messageId);
+  const runId = startPromptGenerationRun({messageId, source});
+  const abortController = new AbortController();
+  promptGenerationAbortControllers.set(runId, abortController);
 
   try {
     let prompts: PromptSuggestion[];
@@ -237,12 +252,51 @@ export async function runIndependentApiGenerationForMessage(
         message.mes || '',
         context,
         settings,
-        {targetMessageId: messageId}
+        {
+          targetMessageId: messageId,
+          signal: abortController.signal,
+          callbacks: {
+            onStage: stage => updatePromptGenerationRun(runId, {stage}),
+            onTransport: info =>
+              updatePromptGenerationRun(runId, {
+                model: info.model,
+                streaming: info.streaming,
+              }),
+            onDelta: (output, reasoning) =>
+              updatePromptGenerationRun(runId, {output, reasoning}),
+            onRawResponse: output => updatePromptGenerationRun(runId, {output}),
+            onDiagnostics: diagnostics =>
+              updatePromptGenerationRun(runId, {diagnostics}),
+          },
+        }
       );
     } catch (error) {
+      if (abortController.signal.aborted) {
+        // Chat switched or generation stopped; the run is already dismissed
+        // by the chat-change cleanup, so keep this silent.
+        dismissPromptGenerationRun(runId);
+        return emptyResult('skipped', 'prompt-generation-aborted');
+      }
       logger.error('LLM prompt generation failed:', error);
-      toastr.warning(t('toast.llmPromptGenerationFailed'), t('extensionName'));
+      const detail = formatPromptGenerationError(error);
+      failPromptGenerationRun(runId, {
+        stage: getPromptGenerationRun(runId)?.stage ?? 'requesting',
+        message: detail,
+      });
+      toastr.warning(
+        t('toast.llmPromptGenerationFailedDetail', {
+          message: htmlEncode(detail),
+        }),
+        t('extensionName')
+      );
       return emptyResult('failed', 'prompt-generation-failed');
+    }
+
+    // The LLM call can resolve after an abort landed (the generateRaw path
+    // takes no signal): do not insert prompts into the old chat's message.
+    if (abortController.signal.aborted) {
+      dismissPromptGenerationRun(runId);
+      return emptyResult('skipped', 'prompt-generation-aborted');
     }
 
     if (prompts.length === 0) {
@@ -250,10 +304,20 @@ export async function runIndependentApiGenerationForMessage(
       if (source === 'manual') {
         toastr.warning(t('toast.noPromptsGenerated'), t('extensionName'));
       }
+      finishPromptGenerationRun(runId, {
+        outcome: 'warning',
+        promptCount: 0,
+        insertedCount: 0,
+        warning: t('promptGen.warning.noPrompts'),
+      });
       return emptyResult('skipped', 'no-prompts');
     }
 
     logger.info(`LLM generated ${prompts.length} prompts`);
+    updatePromptGenerationRun(runId, {
+      stage: 'inserting',
+      promptCount: prompts.length,
+    });
 
     const tagTemplate =
       settings.promptDetectionPatterns[0] || '<!--img-prompt="{PROMPT}"-->';
@@ -288,12 +352,15 @@ export async function runIndependentApiGenerationForMessage(
     const appendedCount = insertionResult.failedSuggestions.length;
     if (totalInserted === 0) {
       logger.warn('No prompts generated or inserted');
-      toastr.warning(
-        source === 'manual'
-          ? t('toast.noPromptsGenerated')
-          : t('toast.llmPromptGenerationFailed'),
-        t('extensionName')
-      );
+      toastr.warning(t('toast.noPromptsGenerated'), t('extensionName'));
+      finishPromptGenerationRun(runId, {
+        outcome: 'warning',
+        promptCount: prompts.length,
+        insertedCount: 0,
+        warning: t('promptGen.warning.noInsertedPrompts', {
+          count: prompts.length,
+        }),
+      });
       return {
         status: 'skipped',
         reason: 'no-inserted-prompts',
@@ -309,6 +376,19 @@ export async function runIndependentApiGenerationForMessage(
       `Inserted ${totalInserted} prompt tags into message (${appendedCount} appended at end)`
     );
 
+    // Aborted while saving: prompts are persisted in the old chat, but an
+    // image session must not start against the newly active chat.
+    if (abortController.signal.aborted) {
+      dismissPromptGenerationRun(runId);
+      return {
+        status: 'skipped',
+        reason: 'prompt-generation-aborted',
+        promptCount: prompts.length,
+        insertedCount: totalInserted,
+        appendedCount,
+      };
+    }
+
     try {
       await sessionManager.startStreamingSession(messageId, context, settings);
       sessionManager.setupStreamingCompletion(messageId, context, settings);
@@ -318,6 +398,10 @@ export async function runIndependentApiGenerationForMessage(
         error
       );
       toastr.warning(t('toast.failedToGenerate'), t('extensionName'));
+      failPromptGenerationRun(runId, {
+        stage: 'inserting',
+        message: formatPromptGenerationError(error),
+      });
       return {
         status: 'failed',
         reason: 'session-start-failed',
@@ -331,6 +415,12 @@ export async function runIndependentApiGenerationForMessage(
       toastr.info(t('toast.manualIndependentStarted'), t('extensionName'));
     }
 
+    finishPromptGenerationRun(runId, {
+      outcome: 'success',
+      promptCount: prompts.length,
+      insertedCount: totalInserted,
+    });
+
     return {
       status: 'started',
       reason: 'started',
@@ -338,7 +428,18 @@ export async function runIndependentApiGenerationForMessage(
       insertedCount: totalInserted,
       appendedCount,
     };
+  } catch (error) {
+    if (abortController.signal.aborted) {
+      dismissPromptGenerationRun(runId);
+      return emptyResult('skipped', 'prompt-generation-aborted');
+    }
+    failPromptGenerationRun(runId, {
+      stage: getPromptGenerationRun(runId)?.stage ?? 'preparing',
+      message: formatPromptGenerationError(error),
+    });
+    throw error;
   } finally {
+    promptGenerationAbortControllers.delete(runId);
     pendingMessageIds.delete(messageId);
   }
 }
@@ -651,6 +752,23 @@ export function createEventHandlers(settings: AutoIllustratorSettings): {
       await handleGenerationEnded(messageId, context, settings);
     },
   };
+}
+
+/**
+ * Aborts all in-flight independent-API prompt generation requests.
+ * Called on chat switch and generation stop; late callbacks for dismissed
+ * runs are ignored by the status store.
+ */
+export function abortAllPromptGenerations(): void {
+  if (promptGenerationAbortControllers.size === 0) {
+    return;
+  }
+  const count = promptGenerationAbortControllers.size;
+  for (const controller of promptGenerationAbortControllers.values()) {
+    controller.abort();
+  }
+  promptGenerationAbortControllers.clear();
+  logger.info(`Aborted ${count} in-flight prompt generation request(s)`);
 }
 
 /**

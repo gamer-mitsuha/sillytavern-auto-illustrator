@@ -3,7 +3,10 @@
  */
 
 import {describe, it, expect, vi, beforeEach} from 'vitest';
-import {generatePromptsForMessage} from './prompt_generation_service';
+import {
+  generatePromptsForMessage,
+  type PromptParseDiagnostics,
+} from './prompt_generation_service';
 
 describe('prompt_generation_service', () => {
   let mockContext: SillyTavernContext;
@@ -322,12 +325,12 @@ REASONING: Override model generated prompt
         {},
         expect.objectContaining({
           model: 'kimi-k2.6',
-          stream: false,
+          stream: true,
         })
       );
       expect(
         mockContext.ChatCompletionService.sendRequest
-      ).toHaveBeenCalledWith(payload, true);
+      ).toHaveBeenCalledWith(payload, true, undefined);
     });
 
     it('should reject when generateRaw throws error', async () => {
@@ -602,6 +605,96 @@ REASONING: Target message only
       const prompt = String(request.prompt);
       expect(prompt).not.toContain('=== CHARACTERS ===');
       expect(prompt).toContain('=== CURRENT MESSAGE ===');
+    });
+
+    it('reports stage callbacks through the LLM call', async () => {
+      vi.mocked(mockContext.generateRaw).mockResolvedValue(
+        '---PROMPT---\nTEXT: tag\nINSERT_AFTER: a\nINSERT_BEFORE: b\n---END---'
+      );
+      const stages: string[] = [];
+
+      await generatePromptsForMessage(
+        'message text',
+        mockContext,
+        mockSettings,
+        {
+          callbacks: {onStage: stage => stages.push(stage)},
+        }
+      );
+
+      expect(stages).toEqual(['preparing', 'requesting', 'parsing']);
+    });
+
+    it('forwards the abort signal through the LLM call', async () => {
+      const sendRequest = vi.fn().mockResolvedValue({
+        content:
+          '---PROMPT---\nTEXT: tag\nINSERT_AFTER: a\nINSERT_BEFORE: b\n---END---',
+      });
+      mockContext = {
+        mainApi: 'openai',
+        ChatCompletionService: {
+          presetToGeneratePayload: vi.fn().mockResolvedValue({}),
+          sendRequest,
+        },
+      } as unknown as SillyTavernContext;
+      const controller = new AbortController();
+
+      await generatePromptsForMessage(
+        'message text',
+        mockContext,
+        mockSettings,
+        {signal: controller.signal}
+      );
+
+      expect(sendRequest).toHaveBeenCalledWith({}, true, controller.signal);
+    });
+
+    it('reports diagnostics and raw response for refusal-style output', async () => {
+      const refusal = 'Sorry, I cannot generate prompts for that.';
+      vi.mocked(mockContext.generateRaw).mockResolvedValue(refusal);
+      const rawResponses: string[] = [];
+      const diagnosticsList: PromptParseDiagnostics[] = [];
+
+      await generatePromptsForMessage(
+        'message text',
+        mockContext,
+        mockSettings,
+        {
+          callbacks: {
+            onRawResponse: raw => rawResponses.push(raw),
+            onDiagnostics: diagnostics => diagnosticsList.push(diagnostics),
+          },
+        }
+      );
+
+      expect(rawResponses).toEqual([refusal]);
+      expect(diagnosticsList).toEqual([
+        {hasPromptMarker: false, blockCount: 0, validCount: 0, skipped: []},
+      ]);
+    });
+
+    it('reports skipped blocks that miss required fields', async () => {
+      vi.mocked(mockContext.generateRaw).mockResolvedValue(
+        '---PROMPT---\nTEXT: orphan tag\n---END---'
+      );
+      const diagnosticsList: PromptParseDiagnostics[] = [];
+
+      const suggestions = await generatePromptsForMessage(
+        'message text',
+        mockContext,
+        mockSettings,
+        {callbacks: {onDiagnostics: d => diagnosticsList.push(d)}}
+      );
+
+      expect(suggestions).toHaveLength(0);
+      const diagnostics = diagnosticsList[0];
+      expect(diagnostics.blockCount).toBe(1);
+      expect(diagnostics.validCount).toBe(0);
+      expect(diagnostics.skipped).toHaveLength(1);
+      expect(diagnostics.skipped[0].reason).toBe('missing-fields');
+      expect(diagnostics.skipped[0].fields).toContain('INSERT_AFTER');
+      expect(diagnostics.skipped[0].fields).toContain('INSERT_BEFORE');
+      expect(diagnostics.skipped[0].preview).toContain('orphan tag');
     });
   });
 });

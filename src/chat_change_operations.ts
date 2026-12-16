@@ -11,6 +11,7 @@ import {clearProgressWidgetState} from './progress_widget';
 import {getStreamingPreviewWidget} from './index';
 import {addImageClickHandlers} from './manual_generation';
 import {addIndependentApiManualTriggerButtons} from './manual_independent_trigger';
+import {dismissAllPromptGenerationRuns} from './prompt_generation_status';
 
 // Types are in globals.d.ts (no need to import)
 
@@ -77,6 +78,7 @@ export function executeChatChangeOperations(): void {
     // Step 1: Clear progress widget state for new chat
     logger.trace('Clearing progress widget state');
     clearProgressWidgetState();
+    dismissAllPromptGenerationRuns();
 
     // Clear streaming preview widget state
     const previewWidget = getStreamingPreviewWidget();

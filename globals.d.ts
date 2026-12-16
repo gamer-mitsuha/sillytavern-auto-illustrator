@@ -43,6 +43,7 @@ declare global {
       CHAT_CHANGED: string;
       GENERATION_ENDED: string;
       GENERATION_STARTED: string;
+      GENERATION_STOPPED: string;
       MESSAGE_EDITED: string;
       MESSAGE_RECEIVED: string;
       MESSAGE_UPDATED: string;
@@ -129,6 +130,7 @@ declare global {
       jsonSchema?: unknown;
     }): Promise<string>;
     mainApi?: string;
+    getChatCompletionModel?: () => string | null;
     chatCompletionSettings?: Record<string, unknown>;
     ChatCompletionService?: {
       presetToGeneratePayload(
@@ -141,7 +143,12 @@ declare global {
         extractData?: boolean,
         signal?: AbortSignal | null
       ): Promise<
-        {content: string; reasoning?: string} | (() => AsyncGenerator<unknown>)
+        | {content: string; reasoning?: string}
+        | (() => AsyncGenerator<{
+            text?: string;
+            swipes?: string[];
+            state?: {reasoning?: string};
+          }>)
       >;
     };
   }
