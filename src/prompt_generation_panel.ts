@@ -266,10 +266,17 @@ function renderCard(run: PromptGenerationRun, card: CardRefs): void {
   renderDiagnostics(run, card);
 
   card.outputLabel.textContent = t('promptGen.output');
-  card.output.textContent = run.output || t('promptGen.noOutput');
-  if (run.stage === 'streaming') {
-    card.output.scrollTop = card.output.scrollHeight;
-  }
+  // textContent rewrites reset scrollTop: preserve the reader's position and
+  // follow the stream only while they are already at the bottom.
+  const output = card.output;
+  const nearBottom =
+    output.scrollHeight - output.scrollTop - output.clientHeight < 4;
+  const previousScrollTop = output.scrollTop;
+  output.textContent = run.output || t('promptGen.noOutput');
+  output.scrollTop =
+    run.stage === 'streaming' && nearBottom
+      ? output.scrollHeight
+      : previousScrollTop;
 
   const hasReasoning = run.reasoning !== '';
   card.reasoningLabel.hidden = !hasReasoning;
@@ -369,6 +376,8 @@ function handleCopy(runId: string): void {
       if (cards.get(runId) !== card) {
         return;
       }
+      // A second copy restarts the feedback window; drop the stale timer.
+      clearTimeout(card.copiedResetTimer);
       card.copiedResetTimer = setTimeout(() => {
         card.copiedResetTimer = undefined;
         scheduleRender();

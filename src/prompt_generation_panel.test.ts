@@ -224,4 +224,74 @@ describe('prompt_generation_panel', () => {
     expect(button.title).toBe('promptGen.copy');
     expect(button.getAttribute('aria-label')).toBe('promptGen.copy');
   });
+
+  it('preserves the output scroll position after streaming ends', async () => {
+    const runId = modules.status.startPromptGenerationRun({
+      messageId: 1,
+      source: 'manual',
+    });
+    modules.status.updatePromptGenerationRun(runId, {
+      stage: 'streaming',
+      output: 'streamed output',
+      streaming: true,
+    });
+    modules.panel.initializePromptGenerationPanel();
+    await vi.advanceTimersByTimeAsync(100);
+
+    // jsdom has no layout: scrollHeight/clientHeight stay 0, so set a manual
+    // offset representing the reader's scroll position.
+    const output = document.querySelector(
+      '.ai-prompt-gen-output'
+    ) as HTMLElement;
+    output.scrollTop = 42;
+
+    modules.status.updatePromptGenerationRun(runId, {
+      stage: 'inserting',
+      promptCount: 1,
+    });
+    // The elapsed timer re-renders active runs every second.
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(output.scrollTop).toBe(42);
+  });
+
+  it('restarts the copied feedback window on a second copy click', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {writeText},
+      configurable: true,
+    });
+    const runId = modules.status.startPromptGenerationRun({
+      messageId: 1,
+      source: 'manual',
+    });
+    modules.status.failPromptGenerationRun(runId, {
+      stage: 'requesting',
+      message: 'boom',
+    });
+    modules.status.updatePromptGenerationRun(runId, {output: 'abc'});
+    modules.panel.initializePromptGenerationPanel();
+
+    const button = document.querySelector(
+      '[data-action="copy"]'
+    ) as HTMLButtonElement;
+
+    button.click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(button.title).toBe('promptGen.copied');
+
+    await vi.advanceTimersByTimeAsync(1500);
+    button.click();
+    await vi.advanceTimersByTimeAsync(100);
+
+    // 2.2s since the first click: the first timer would have restored the
+    // label by now if the second click had not cleared it.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(button.title).toBe('promptGen.copied');
+
+    // 2s after the second click: the restarted window ends.
+    await vi.advanceTimersByTimeAsync(1400);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(button.title).toBe('promptGen.copy');
+  });
 });

@@ -20,6 +20,7 @@ import {reconcileMessage} from './reconciliation';
 import {getMetadata, saveMetadata} from './metadata';
 import {renderMessageUpdate} from './utils/message_renderer';
 import {attachRegenerationHandlers} from './manual_generation';
+import {htmlEncode} from './utils/dom_utils';
 import {
   dismissPromptGenerationRun,
   failPromptGenerationRun,
@@ -283,10 +284,19 @@ export async function runIndependentApiGenerationForMessage(
         message: detail,
       });
       toastr.warning(
-        t('toast.llmPromptGenerationFailedDetail', {message: detail}),
+        t('toast.llmPromptGenerationFailedDetail', {
+          message: htmlEncode(detail),
+        }),
         t('extensionName')
       );
       return emptyResult('failed', 'prompt-generation-failed');
+    }
+
+    // The LLM call can resolve after an abort landed (the generateRaw path
+    // takes no signal): do not insert prompts into the old chat's message.
+    if (abortController.signal.aborted) {
+      dismissPromptGenerationRun(runId);
+      return emptyResult('skipped', 'prompt-generation-aborted');
     }
 
     if (prompts.length === 0) {
@@ -365,6 +375,19 @@ export async function runIndependentApiGenerationForMessage(
     logger.info(
       `Inserted ${totalInserted} prompt tags into message (${appendedCount} appended at end)`
     );
+
+    // Aborted while saving: prompts are persisted in the old chat, but an
+    // image session must not start against the newly active chat.
+    if (abortController.signal.aborted) {
+      dismissPromptGenerationRun(runId);
+      return {
+        status: 'skipped',
+        reason: 'prompt-generation-aborted',
+        promptCount: prompts.length,
+        insertedCount: totalInserted,
+        appendedCount,
+      };
+    }
 
     try {
       await sessionManager.startStreamingSession(messageId, context, settings);

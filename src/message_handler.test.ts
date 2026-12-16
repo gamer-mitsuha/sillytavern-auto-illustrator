@@ -28,6 +28,7 @@ import {
   dismissAllPromptGenerationRuns,
   getPromptGenerationRuns,
 } from './prompt_generation_status';
+import {initializeI18n} from './i18n';
 
 type MockSessionManager = {
   startStreamingSession: Mock;
@@ -549,6 +550,110 @@ describe('Message Handler V2', () => {
       });
       expect(getPromptGenerationRuns()).toHaveLength(0);
       expect(global.toastr.warning).not.toHaveBeenCalled();
+    });
+
+    it('does not insert prompts when the LLM resolves after an abort', async () => {
+      // generateRaw takes no AbortSignal: the request can resolve after the
+      // abort already landed (chat switch / generation stop).
+      vi.mocked(generatePromptsForMessage).mockImplementation(
+        (_text, _context, _settings, options) =>
+          new Promise(resolve => {
+            options?.signal?.addEventListener('abort', () => {
+              resolve([
+                {
+                  text: 'forest',
+                  insertAfter: 'Message',
+                  insertBefore: '1',
+                  reasoning: 'visual scene',
+                },
+              ]);
+            });
+          })
+      );
+
+      const run = runIndependentApiGenerationForMessage(
+        1,
+        mockContext,
+        mockSettings,
+        'automatic'
+      );
+      await Promise.resolve();
+      abortAllPromptGenerations();
+
+      const result = await run;
+
+      expect(result).toMatchObject({
+        status: 'skipped',
+        reason: 'prompt-generation-aborted',
+      });
+      expect(vi.mocked(insertPromptTagsWithContext)).not.toHaveBeenCalled();
+      expect(mockSessionManager.startStreamingSession).not.toHaveBeenCalled();
+      expect(mockContext.chat[1].mes).toBe('Message 1');
+      expect(getPromptGenerationRuns()).toHaveLength(0);
+    });
+
+    it('does not start an image session when aborted after insertion', async () => {
+      vi.mocked(generatePromptsForMessage).mockResolvedValue([
+        {
+          text: 'forest',
+          insertAfter: 'Message',
+          insertBefore: '1',
+          reasoning: 'visual scene',
+        },
+      ]);
+      vi.mocked(insertPromptTagsWithContext).mockReturnValue({
+        updatedText: 'Message <!--img-prompt="forest"--> 1',
+        insertedCount: 1,
+        failedSuggestions: [],
+      });
+      vi.mocked(saveMetadata).mockImplementation(async () => {
+        abortAllPromptGenerations();
+      });
+
+      const result = await runIndependentApiGenerationForMessage(
+        1,
+        mockContext,
+        mockSettings,
+        'automatic'
+      );
+
+      expect(result).toMatchObject({
+        status: 'skipped',
+        reason: 'prompt-generation-aborted',
+        promptCount: 1,
+        insertedCount: 1,
+      });
+      expect(mockSessionManager.startStreamingSession).not.toHaveBeenCalled();
+      expect(getPromptGenerationRuns()).toHaveLength(0);
+    });
+
+    it('escapes HTML in the failure toast message', async () => {
+      initializeI18n({
+        translate: (text: string) => `toast ${text} {message}`,
+      } as unknown as SillyTavernContext);
+      try {
+        vi.mocked(generatePromptsForMessage).mockRejectedValue(
+          new Error('<img src=x onerror=alert(1)>')
+        );
+
+        await runIndependentApiGenerationForMessage(
+          1,
+          mockContext,
+          mockSettings,
+          'manual'
+        );
+
+        expect(global.toastr.warning).toHaveBeenCalledTimes(1);
+        const toastBody = vi.mocked(global.toastr.warning).mock.calls[0][0];
+        expect(toastBody).toContain('&lt;img src=x onerror=alert(1)&gt;');
+        expect(toastBody).not.toContain('<img');
+        // The panel run keeps the raw message (rendered via textContent).
+        expect(getPromptGenerationRuns()[0].failure?.message).toBe(
+          '<img src=x onerror=alert(1)>'
+        );
+      } finally {
+        initializeI18n({} as unknown as SillyTavernContext);
+      }
     });
   });
 
