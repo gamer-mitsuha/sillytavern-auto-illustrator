@@ -151,9 +151,12 @@ export async function clearAllGeneratedImages(): Promise<ClearChatImagesResult |
           return;
         }
         changed = true;
+        // Count every removed img tag (each swipe variant holds its own
+        // occurrence) so images existing only in non-active variants are
+        // still reported instead of showing "no generated images".
+        removedImages += result.removedCount;
         if (index === 0) {
           message.mes = result.text;
-          removedImages += result.removedCount;
         } else if (message.swipes) {
           message.swipes[index - 1] = result.text;
         }

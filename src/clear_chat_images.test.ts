@@ -266,9 +266,30 @@ describe('clearAllGeneratedImages', () => {
 
     const result = await clearAllGeneratedImages();
 
-    expect(result).toEqual({removedImages: 1, affectedMessages: 1});
+    expect(result).toEqual({removedImages: 2, affectedMessages: 1});
     expect(message.mes).not.toContain('auto-illustrator-img');
     expect(message.swipes[0]).toBe('V1 plain.');
+    expect(message.swipes[1]).not.toContain('auto-illustrator-img');
+    expect(registry.imageToPromptId).toEqual({});
+  });
+
+  it('reports images that exist only in a non-active swipe variant', async () => {
+    const registry = createRegistry('/user/images/test img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    // Current variant is plain; the image only exists in swipe #1
+    const message = {
+      mes: 'V0 plain.',
+      swipes: ['V0 plain.', `V2. ${MARKER}\n${GENERATED_IMG}`],
+      is_user: false,
+    };
+    mockSillyTavern.getContext = vi.fn().mockReturnValue({
+      chat: [message],
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+    } as unknown as SillyTavernContext);
+
+    const result = await clearAllGeneratedImages();
+
+    expect(result).toEqual({removedImages: 1, affectedMessages: 1});
     expect(message.swipes[1]).not.toContain('auto-illustrator-img');
     expect(registry.imageToPromptId).toEqual({});
   });
