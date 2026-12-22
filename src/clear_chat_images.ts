@@ -10,6 +10,7 @@ import {createLogger} from './logger';
 import {t} from './i18n';
 import type {AutoIllustratorChatMetadata} from './types';
 import {sessionManager} from './session_manager';
+import {hasAnyIndependentApiGenerationPending} from './message_handler';
 import {removeAllMarkers} from './reconciliation';
 import {getRegistry} from './prompt_manager';
 import {normalizeImageUrl} from './image_utils';
@@ -109,7 +110,10 @@ export async function clearAllGeneratedImages(): Promise<ClearChatImagesResult |
     return null;
   }
 
-  if (sessionManager.isActive()) {
+  if (
+    sessionManager.isActive() ||
+    hasAnyIndependentApiGenerationPending(context)
+  ) {
     toastr.warning(
       t('toast.cannotClearImagesWhileGenerating'),
       t('extensionName')
@@ -219,10 +223,15 @@ export function updateClearChatImagesButton(
     event.preventDefault();
     event.stopPropagation();
 
+    if (button.disabled) {
+      return;
+    }
+
     if (!confirm(t('dialog.clearChatImagesConfirm'))) {
       return;
     }
 
+    button.disabled = true;
     try {
       const result = await clearAllGeneratedImages();
       if (!result) {
@@ -242,6 +251,8 @@ export function updateClearChatImagesButton(
     } catch (error) {
       logger.error('Failed to clear chat images:', error);
       toastr.error(t('toast.failedToClearImages'), t('extensionName'));
+    } finally {
+      button.disabled = false;
     }
   });
 

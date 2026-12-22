@@ -7,6 +7,7 @@ import {
   CLEAR_CHAT_IMAGES_BUTTON_CLASS,
 } from './clear_chat_images';
 import {sessionManager} from './session_manager';
+import {hasAnyIndependentApiGenerationPending} from './message_handler';
 import {getRegistry} from './prompt_manager';
 import {renderMessageUpdate} from './utils/message_renderer';
 
@@ -28,6 +29,10 @@ vi.mock('./session_manager', () => ({
   sessionManager: {
     isActive: vi.fn(),
   },
+}));
+
+vi.mock('./message_handler', () => ({
+  hasAnyIndependentApiGenerationPending: vi.fn(),
 }));
 
 vi.mock('./prompt_manager', () => ({
@@ -138,6 +143,7 @@ describe('clearAllGeneratedImages', () => {
     vi.clearAllMocks();
     document.body.innerHTML = '';
     vi.mocked(sessionManager.isActive).mockReturnValue(false);
+    vi.mocked(hasAnyIndependentApiGenerationPending).mockReturnValue(false);
     vi.mocked(renderMessageUpdate).mockResolvedValue(undefined);
     global.toastr = {
       success: vi.fn(),
@@ -207,6 +213,18 @@ describe('clearAllGeneratedImages', () => {
     expect(renderMessageUpdate).not.toHaveBeenCalled();
     expect(toastr.warning).toHaveBeenCalled();
   });
+
+  it('aborts with a warning while Independent API prompt generation is pending', async () => {
+    const {message} = createContextWithImage();
+    vi.mocked(hasAnyIndependentApiGenerationPending).mockReturnValue(true);
+
+    const result = await clearAllGeneratedImages();
+
+    expect(result).toBeNull();
+    expect(message.mes).toContain('auto-illustrator-img');
+    expect(renderMessageUpdate).not.toHaveBeenCalled();
+    expect(toastr.warning).toHaveBeenCalled();
+  });
 });
 
 describe('updateClearChatImagesButton', () => {
@@ -225,6 +243,7 @@ describe('updateClearChatImagesButton', () => {
     document.body.innerHTML = '';
     vi.clearAllMocks();
     vi.mocked(sessionManager.isActive).mockReturnValue(false);
+    vi.mocked(hasAnyIndependentApiGenerationPending).mockReturnValue(false);
     vi.mocked(renderMessageUpdate).mockResolvedValue(undefined);
     global.confirm = vi.fn().mockReturnValue(true);
   });

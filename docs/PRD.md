@@ -13,15 +13,17 @@
 2. [Progress Indication](#2-progress-indication)
 3. [Streaming Mode](#3-streaming-mode)
 4. [Manual Generation](#4-manual-generation)
-5. [Image Regeneration](#5-image-regeneration)
-6. [Prompt History](#6-prompt-history)
-7. [Concurrency & Rate Limiting](#7-concurrency--rate-limiting)
-8. [Settings & Configuration](#8-settings--configuration)
-9. [Prompt Generation Modes](#9-prompt-generation-modes)
-10. [Error Handling](#10-error-handling)
-11. [System Invariants](#11-system-invariants)
-12. [Modal Image Viewer Behaviors](#12-modal-image-viewer-behaviors)
-13. [Appendix](#13-appendix)
+5. [Clear Chat Images](#5-clear-chat-images)
+6. [Image Regeneration](#6-image-regeneration)
+7. [Prompt History](#7-prompt-history)
+8. [Concurrency & Rate Limiting](#8-concurrency--rate-limiting)
+9. [Settings & Configuration](#9-settings--configuration)
+10. [Prompt Generation Modes](#10-prompt-generation-modes)
+11. [Error Handling](#11-error-handling)
+12. [System Invariants](#12-system-invariants)
+13. [Modal Image Viewer Behaviors](#13-modal-image-viewer-behaviors)
+14. [Streaming Preview Widget](#14-streaming-preview-widget)
+15. [Appendix](#15-appendix)
 
 ---
 
@@ -321,13 +323,86 @@ Result:
 
 ---
 
-## 5. Image Regeneration
+## 5. Clear Chat Images
 
 ### 5.1 Desired Behavior
 
-**Users can click any AI-generated image to regenerate it, update its prompt using AI assistance, or create a variant.**
+**Users can remove all AI-generated images from the current chat in one click, while keeping the prompt tags so the images can be regenerated later.**
 
 ### 5.2 Requirements
+
+**CLEAR-001**: Show a clear-images button (eraser icon) in the chat input bar whenever the extension is enabled
+
+**CLEAR-002**: Ask for confirmation before clearing, stating that prompt tags will be kept
+
+**CLEAR-003**: On confirmation, remove from every message in the current chat:
+- All generated images (identified by the `auto-illustrator-img` class), including failed placeholders
+- All `<!-- auto-illustrator:... -->` idempotency markers
+- Prompt tags (`<!--img-prompt="..."-->`) must be preserved
+
+**CLEAR-004**: Unlink cleared image URLs from the prompt registry (`generatedImages` and `imageToPromptId`) so message reconciliation does not restore deleted images on next chat load
+
+**CLEAR-005**: Re-render affected messages and persist changes to disk (single save for the whole operation, not one save per message)
+
+**CLEAR-006**: Refuse to clear while any image generation or Independent API prompt generation is in progress, with a warning toast
+
+**CLEAR-007**: Disable the button while a clear operation is running to prevent concurrent clears
+
+**CLEAR-008**: Report the result: success toast with cleared image/message counts, or an info toast when the chat contains no generated images
+
+### 5.3 Examples
+
+**Example 1: Clear a chat with generated images**
+```
+Initial State:
+  Chat has 10 messages; messages #3 and #7 contain 4 generated images total
+
+User Action:
+  1. Clicks the eraser button in the chat input bar
+  2. Confirms the confirmation dialog
+
+Result:
+  - 4 img tags and their markers removed; prompt tags remain
+  - Registry entries for the 4 image URLs removed
+  - Toast: "Cleared 4 image(s) from 2 message(s)"
+  - Reloading the chat does NOT restore the images
+```
+
+**Example 2: Nothing to clear**
+```
+User Action:
+  Clicks the eraser button in a chat with no generated images
+
+Result:
+  - Info toast: "No generated images found in the current chat"
+```
+
+**Example 3: Generation in progress**
+```
+User Action:
+  Clicks the eraser button while images are being generated
+
+Result:
+  - Warning toast: "Cannot clear images while image generation is in progress"
+  - No images are removed
+```
+
+### 5.4 Anti-Patterns
+
+❌ **DO NOT** remove prompt tags when clearing images (users expect to regenerate later)
+❌ **DO NOT** leave registry image links behind (reconciliation would restore the deleted images)
+❌ **DO NOT** clear without confirmation (destructive, one-click bulk delete)
+❌ **DO NOT** clear while generation is in progress (in-flight insertions would re-add images)
+
+---
+
+## 6. Image Regeneration
+
+### 6.1 Desired Behavior
+
+**Users can click any AI-generated image to regenerate it, update its prompt using AI assistance, or create a variant.**
+
+### 6.2 Requirements
 
 **REGEN-001**: All AI-generated images are clickable (indicated by hover effect)
 
@@ -346,7 +421,7 @@ Result:
 3. LLM generates improved prompt
 4. User sees updated prompt and can choose to regenerate
 
-### 5.3 Examples
+### 6.3 Examples
 
 **Example 1: Replace Mode Regeneration**
 ```
@@ -427,7 +502,7 @@ T+15s:  Progress indicator disappears
 Result: All 3 regenerations process sequentially, no race conditions
 ```
 
-### 5.4 Anti-Patterns
+### 6.4 Anti-Patterns
 
 ❌ **DO NOT** make non-AI images clickable (check image title)
 ❌ **DO NOT** lose regeneration counter when appending
@@ -436,13 +511,13 @@ Result: All 3 regenerations process sequentially, no race conditions
 
 ---
 
-## 6. Prompt History
+## 7. Prompt History
 
-### 6.1 Desired Behavior
+### 7.1 Desired Behavior
 
 **The system maintains a complete history of all prompt versions for each image, allowing users to track how prompts evolved over time.**
 
-### 6.2 Requirements
+### 7.2 Requirements
 
 **HISTORY-001**: Store all prompt versions with unique identifiers and timestamps
 
@@ -454,7 +529,7 @@ Result: All 3 regenerations process sequentially, no race conditions
 
 **HISTORY-005**: Never delete or modify previous prompt versions (append-only)
 
-### 6.3 Examples
+### 7.3 Examples
 
 **Example 1: Prompt Evolution**
 ```
@@ -522,7 +597,7 @@ Image #3 History:
 Result: Each image maintains independent history, updates don't affect others
 ```
 
-### 6.4 Anti-Patterns
+### 7.4 Anti-Patterns
 
 ❌ **DO NOT** modify previous prompt versions (always append new versions)
 ❌ **DO NOT** store history in browser localStorage (use SillyTavern chat file)
@@ -531,13 +606,13 @@ Result: Each image maintains independent history, updates don't affect others
 
 ---
 
-## 7. Concurrency & Rate Limiting
+## 8. Concurrency & Rate Limiting
 
-### 7.1 Desired Behavior
+### 8.1 Desired Behavior
 
 **The system controls how many images generate simultaneously and how quickly, preventing API rate limits and system overload.**
 
-### 7.2 Requirements
+### 8.2 Requirements
 
 **CONCURRENCY-001**: Limit simultaneous image generations (configurable: 1-5, default: 1)
 
@@ -551,7 +626,7 @@ Result: Each image maintains independent history, updates don't affect others
 
 **CONCURRENCY-006**: Serialize operations for the same message (prevent race conditions)
 
-### 7.3 Examples
+### 8.3 Examples
 
 **Example 1: Concurrency Limit (Max 2)**
 ```
@@ -621,7 +696,7 @@ T+7s:   Operation B completes → images insert to message #11
 Result: Operations run concurrently, no conflicts (different messages)
 ```
 
-### 7.4 Anti-Patterns
+### 8.4 Anti-Patterns
 
 ❌ **DO NOT** exceed configured concurrency limit
 ❌ **DO NOT** skip minimum interval delay between generations
@@ -630,13 +705,13 @@ Result: Operations run concurrently, no conflicts (different messages)
 
 ---
 
-## 8. Settings & Configuration
+## 9. Settings & Configuration
 
-### 8.1 Desired Behavior
+### 9.1 Desired Behavior
 
 **Users can configure extension behavior through a settings panel, with all settings persisting across sessions and validating to safe ranges.**
 
-### 8.2 Requirements
+### 9.2 Requirements
 
 **SETTINGS-001**: All settings persist across browser sessions
 
@@ -648,7 +723,7 @@ Result: Operations run concurrently, no conflicts (different messages)
 
 **SETTINGS-005**: Reset button restores defaults with confirmation dialog
 
-### 8.3 Available Settings
+### 9.3 Available Settings
 
 | Setting | Type | Range/Values | Default | Description |
 |---------|------|--------------|---------|-------------|
@@ -670,7 +745,7 @@ Result: Operations run concurrently, no conflicts (different messages)
 | Style Tags Position | Choice | prefix/suffix | prefix | Where to add common tags |
 | Log Level | Choice | trace/debug/info/warn/error/silent | info | Console verbosity |
 
-### 8.4 Examples
+### 9.4 Examples
 
 **Example 1: Immediate Update**
 ```
@@ -729,7 +804,7 @@ Result:
   - User sees toast: "Settings reset to defaults"
 ```
 
-### 8.5 Anti-Patterns
+### 9.5 Anti-Patterns
 
 ❌ **DO NOT** allow invalid settings values (validate and clamp)
 ❌ **DO NOT** lose settings on browser restart (persist properly)
@@ -738,13 +813,13 @@ Result:
 
 ---
 
-## 9. Prompt Generation Modes
+## 10. Prompt Generation Modes
 
-### 9.1 Desired Behavior
+### 10.1 Desired Behavior
 
 **Users can choose between two prompt generation modes: Shared API Call (default) or Independent API Call (experimental), each with different trade-offs.**
 
-### 9.2 Requirements
+### 10.2 Requirements
 
 **PROMPT-GEN-001**: Two modes available:
 - **Shared API Call** (default): AI embeds image prompts directly in the chat response
@@ -760,7 +835,7 @@ Result:
 
 **PROMPT-GEN-006**: Independent API mode shows a per-message manual trigger button on assistant messages that do not yet contain prompt tags, allowing users to retry prompt generation after network or LLM server failures.
 
-### 9.3 Shared API Call Mode (Default)
+### 10.3 Shared API Call Mode (Default)
 
 **Characteristics:**
 - Meta prompt injected into chat history before AI response
@@ -783,7 +858,7 @@ Result:
 - Generation type is NOT 'quiet' or 'impersonate'
 - Mode is set to Shared API Call (not Independent API Call)
 
-### 9.4 Independent API Call Mode (Experimental)
+### 10.4 Independent API Call Mode (Experimental)
 
 **Characteristics:**
 - AI generates normal response without prompt generation instructions
@@ -809,7 +884,7 @@ Result:
 - Validates insertion points are adjacent (prevents inserting in wrong location)
 - Detailed logging for debugging insertion failures
 
-### 9.5 Examples
+### 10.5 Examples
 
 **Example 1: Shared API Call (Default)**
 ```
@@ -887,7 +962,7 @@ Behavior:
 Result: Extension doesn't interfere with custom API calls
 ```
 
-### 9.6 Anti-Patterns
+### 10.6 Anti-Patterns
 
 ❌ **DO NOT** inject meta-prompt when generation type is undefined (use explicit types only)
 ❌ **DO NOT** forget to prune chat history in Independent API mode (causes prompt tags in future responses)
@@ -896,13 +971,13 @@ Result: Extension doesn't interfere with custom API calls
 
 ---
 
-## 10. Error Handling
+## 11. Error Handling
 
-### 10.1 Desired Behavior
+### 11.1 Desired Behavior
 
 **When errors occur, the system recovers gracefully, informs the user appropriately, and maintains consistent state.**
 
-### 10.2 Requirements
+### 11.2 Requirements
 
 **ERROR-001**: Display user-friendly error messages (not technical details)
 
@@ -914,7 +989,7 @@ Result: Extension doesn't interfere with custom API calls
 
 **ERROR-005**: Continue processing remaining tasks after individual failures
 
-### 10.3 Error Scenarios
+### 11.3 Error Scenarios
 
 **ERROR-API**: Image generation API failure
 - **User Sees**: Toast notification "Failed to generate image"
@@ -946,7 +1021,7 @@ Result: Extension doesn't interfere with custom API calls
 - **Recovery**: Uses default/clamped value
 - **Continues**: Extension functions normally
 
-### 10.4 Examples
+### 11.4 Examples
 
 **Example 1: Partial Batch Failure**
 ```
@@ -1006,7 +1081,7 @@ Result:
   - No orphaned progress widgets
 ```
 
-### 10.5 Anti-Patterns
+### 11.5 Anti-Patterns
 
 ❌ **DO NOT** show technical error messages to users (use friendly language)
 ❌ **DO NOT** leave progress widget stuck on error (always clean up)
@@ -1015,13 +1090,13 @@ Result:
 
 ---
 
-## 11. System Invariants
+## 12. System Invariants
 
-### 11.1 Definition
+### 12.1 Definition
 
 **System invariants are conditions that MUST always be true, regardless of user actions or system state.**
 
-### 11.2 Core Invariants
+### 12.2 Core Invariants
 
 **INV-001**: Progress completed count never exceeds total count
 ```
@@ -1085,7 +1160,7 @@ Never: Widget disappears while tasks still running
 Never: Widget remains visible after operation completes
 ```
 
-### 11.3 Verification
+### 12.3 Verification
 
 These invariants should be verified:
 - **In unit tests**: Assert conditions in test assertions
@@ -1095,9 +1170,9 @@ These invariants should be verified:
 
 ---
 
-## 12. Modal Image Viewer Behaviors
+## 13. Modal Image Viewer Behaviors
 
-### 12.1 Image Rotation
+### 13.1 Image Rotation
 
 **ROTATION-001**: Rotate button rotates image 90° clockwise on each click
 
@@ -1114,7 +1189,7 @@ User clicks rotate button 4 times:
 Closes and reopens modal: rotation resets to 0°
 ```
 
-### 12.2 Tap Navigation (Mobile)
+### 13.2 Tap Navigation (Mobile)
 
 **TAP-001**: Tapping left 40% of image navigates to previous image
 
@@ -1137,7 +1212,7 @@ At 2x zoom:
 - Tap anywhere → pan image (navigation disabled)
 ```
 
-### 12.3 View All Images Button
+### 13.3 View All Images Button
 
 **VIEW-ALL-001**: "View All Images" button appears in regeneration dialog
 
@@ -1164,13 +1239,13 @@ User clicks image #2 in message #20
 
 ---
 
-## 13. Streaming Preview Widget
+## 14. Streaming Preview Widget
 
-### 13.1 Desired Behavior
+### 14.1 Desired Behavior
 
 **Users can view streaming text with inline images in a dedicated preview widget, providing an immersive reading experience during LLM generation.**
 
-### 13.2 Requirements
+### 14.2 Requirements
 
 **PREVIEW-001**: Display streaming text in real-time as LLM generates response
 
@@ -1188,7 +1263,7 @@ User clicks image #2 in message #20
 
 **PREVIEW-008**: Widget state clears automatically when chat changes
 
-### 13.3 Examples
+### 14.3 Examples
 
 **Example 1: Basic Streaming with Inline Images**
 ```
@@ -1263,7 +1338,7 @@ T+10s:  Widget appears fresh for chat B content
 Result: Widget state correctly tied to current chat
 ```
 
-### 13.4 UI Design
+### 14.4 UI Design
 
 **Widget Layout:**
 ```
@@ -1300,7 +1375,7 @@ Result: Widget state correctly tied to current chat
 3. **Completed** (Full image, smooth fade-in): Clickable for modal
 4. **Failed** (Red border): "⚠️ Generation failed"
 
-### 13.5 Anti-Patterns
+### 14.5 Anti-Patterns
 
 ❌ **DO NOT** auto-hide widget after streaming completes (user manually dismisses)
 ❌ **DO NOT** modify existing progress or gallery widgets
@@ -1310,9 +1385,9 @@ Result: Widget state correctly tied to current chat
 
 ---
 
-## 14. Appendix
+## 15. Appendix
 
-### 14.1 Glossary
+### 15.1 Glossary
 
 - **Prompt**: Text pattern like `<img-prompt="sunset, beach">` that triggers image generation
 - **Streaming**: Real-time LLM response generation (character by character)
@@ -1321,7 +1396,7 @@ Result: Widget state correctly tied to current chat
 - **Task**: Individual image generation within an operation
 - **Session**: Isolated state for streaming image generation per message
 
-### 14.2 How to Update This Document
+### 15.2 How to Update This Document
 
 **When adding new features**:
 1. Add requirements in appropriate section
@@ -1339,7 +1414,7 @@ Result: Widget state correctly tied to current chat
 2. Update examples to match new behavior
 3. Mark deprecated behaviors in anti-patterns section
 
-### 14.3 Version History
+### 15.3 Version History
 
 | Version | Date | Changes |
 |---------|------|---------|

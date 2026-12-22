@@ -56,6 +56,18 @@ export function isIndependentApiGenerationPending(
   return getIndependentApiGenerationSet(context).has(messageId);
 }
 
+/**
+ * Checks whether any Independent API prompt generation is pending for the
+ * current chat (regardless of message)
+ * @param context - SillyTavern context
+ * @returns True if at least one message has a pending generation
+ */
+export function hasAnyIndependentApiGenerationPending(
+  context: SillyTavernContext
+): boolean {
+  return getIndependentApiGenerationSet(context).size > 0;
+}
+
 const delayedReconciliations = new Map<number, NodeJS.Timeout>();
 
 /**
