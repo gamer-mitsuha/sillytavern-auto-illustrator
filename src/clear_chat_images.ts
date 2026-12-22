@@ -196,15 +196,27 @@ export async function clearAllGeneratedImages(): Promise<ClearChatImagesResult |
   // renderMessageUpdate resolves whatever chat is current at call time, so abort
   // if the user switches chats mid-loop: continuing would emit edit events and
   // save against the newly opened chat while the cleared chat stays unsaved.
+  // SillyTavern reuses the same chat array when switching chats and replaces
+  // its contents in place (chat.splice(0, chat.length, ...)), so compare the
+  // message object at the same index as well; a switched chat holds freshly
+  // parsed message objects.
   const clearedChat = context.chat;
+  const clearedMessages = affectedMessageIds.map(
+    messageId => context.chat[messageId]
+  );
   for (let i = 0; i < affectedMessageIds.length; i++) {
-    if (SillyTavern.getContext()?.chat !== clearedChat) {
+    const messageId = affectedMessageIds[i];
+    const currentContext = SillyTavern.getContext();
+    if (
+      currentContext?.chat !== clearedChat ||
+      currentContext.chat[messageId] !== clearedMessages[i]
+    ) {
       logger.warn(
         'Chat switched during clear; aborted rendering to avoid modifying the wrong chat'
       );
       return null;
     }
-    await renderMessageUpdate(affectedMessageIds[i], {
+    await renderMessageUpdate(messageId, {
       skipSave: i < affectedMessageIds.length - 1,
     });
   }

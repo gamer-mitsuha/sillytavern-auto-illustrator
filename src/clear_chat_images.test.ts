@@ -384,6 +384,35 @@ describe('clearAllGeneratedImages', () => {
     expect(renderMessageUpdate).toHaveBeenCalledWith(0, {skipSave: true});
   });
 
+  it('aborts rendering when a chat switch reuses the same chat array', async () => {
+    const registry = createRegistry('/user/images/test img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    const messages = [
+      {mes: `A. ${MARKER}\n${GENERATED_IMG}`, is_user: false},
+      {mes: `B. ${MARKER}\n${GENERATED_IMG}`, is_user: false},
+    ];
+    const context = {
+      chat: messages,
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+    } as unknown as SillyTavernContext;
+    // SillyTavern keeps the global chat array and replaces its contents in
+    // place when switching chats. Simulate the switch after the first render
+    // so the reference check still matches while the contents are new.
+    vi.mocked(renderMessageUpdate).mockImplementationOnce(async () => {
+      messages.splice(0, messages.length, {
+        mes: 'New chat message.',
+        is_user: false,
+      });
+    });
+    mockSillyTavern.getContext = vi.fn().mockReturnValue(context);
+
+    const result = await clearAllGeneratedImages();
+
+    expect(result).toBeNull();
+    expect(renderMessageUpdate).toHaveBeenCalledTimes(1);
+    expect(renderMessageUpdate).toHaveBeenCalledWith(0, {skipSave: true});
+  });
+
   it('returns zeros without rendering when the chat has no generated images', async () => {
     vi.mocked(getRegistry).mockReturnValue(createRegistry('/x.png', 'p9'));
     const context = {
