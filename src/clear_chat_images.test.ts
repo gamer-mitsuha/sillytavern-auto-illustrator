@@ -249,14 +249,17 @@ describe('clearAllGeneratedImages', () => {
     expect(registry.imageToPromptId).toEqual({});
   });
 
-  it('clears generated images from every swipe variant', async () => {
+  it('clears generated images from every swipe variant without double-counting mirrors', async () => {
     const registry = createRegistry('/user/images/test img.png', 'p1');
     vi.mocked(getRegistry).mockReturnValue(registry);
     // SillyTavern reloads mes from swipes[swipe_id] when the user swipes;
-    // uncleared variants would bring the images back.
+    // uncleared variants would bring the images back. swipes[0] mirrors mes
+    // (syncMesToSwipe) and must not be counted twice; swipes[1] is a
+    // genuinely different variant with its own image occurrence.
+    const displayed = `V0. ${MARKER}\n${GENERATED_IMG}`;
     const message = {
-      mes: `V0. ${MARKER}\n${GENERATED_IMG}`,
-      swipes: ['V1 plain.', `V2. ${MARKER}\n${GENERATED_IMG}`],
+      mes: displayed,
+      swipes: [displayed, `V2. ${MARKER}\n${GENERATED_IMG}`],
       is_user: false,
     };
     mockSillyTavern.getContext = vi.fn().mockReturnValue({
@@ -268,7 +271,7 @@ describe('clearAllGeneratedImages', () => {
 
     expect(result).toEqual({removedImages: 2, affectedMessages: 1});
     expect(message.mes).not.toContain('auto-illustrator-img');
-    expect(message.swipes[0]).toBe('V1 plain.');
+    expect(message.swipes[0]).not.toContain('auto-illustrator-img');
     expect(message.swipes[1]).not.toContain('auto-illustrator-img');
     expect(registry.imageToPromptId).toEqual({});
   });

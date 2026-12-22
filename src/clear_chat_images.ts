@@ -138,8 +138,13 @@ export async function clearAllGeneratedImages(): Promise<ClearChatImagesResult |
       let changed = false;
       // SillyTavern reloads mes from swipes[swipe_id] when the user swipes,
       // so every swipe variant must be cleared, not just the displayed mes.
+      // It also mirrors the active variant into BOTH mes and swipes[swipe_id]
+      // (syncMesToSwipe), so a swipe whose text is identical to mes is a
+      // mirror: clear it, but do not count its images twice.
+      const mesText = message.mes;
+      const messageUrls = new Set<string>();
       const variants: Array<string | undefined> = [
-        message.mes,
+        mesText,
         ...(message.swipes ?? []),
       ];
       variants.forEach((source, index) => {
@@ -151,17 +156,19 @@ export async function clearAllGeneratedImages(): Promise<ClearChatImagesResult |
           return;
         }
         changed = true;
-        // Count every removed img tag (each swipe variant holds its own
-        // occurrence) so images existing only in non-active variants are
-        // still reported instead of showing "no generated images".
-        removedImages += result.removedCount;
         if (index === 0) {
           message.mes = result.text;
         } else if (message.swipes) {
           message.swipes[index - 1] = result.text;
         }
-        result.removedUrls.forEach(url => removedUrls.add(url));
+        // Count actual removed img tags; identical mirror variants are
+        // counted once, orphan markers contribute 0 (no img tag removed).
+        if (source !== mesText || index === 0) {
+          removedImages += result.removedCount;
+        }
+        result.removedUrls.forEach(url => messageUrls.add(url));
       });
+      messageUrls.forEach(url => removedUrls.add(url));
       if (changed) {
         affectedMessageIds.push(messageId);
       }
