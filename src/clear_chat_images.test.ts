@@ -53,8 +53,10 @@ global.SillyTavern = mockSillyTavern;
 
 const GENERATED_IMG =
   '<img src="/user/images/test%20img.png" alt="a cat" title="AI generated image: a cat" class="auto-illustrator-img" data-prompt-id="p1" style="width: 100%;" />';
+// createMarker stores the already-normalized (decoded) URL, so real markers
+// contain a literal space here, not %20.
 const MARKER =
-  '<!-- auto-illustrator:promptId=p1,imageUrl=/user/images/test%20img.png -->';
+  '<!-- auto-illustrator:promptId=p1,imageUrl=/user/images/test img.png -->';
 const PROMPT_TAG = '<!--img-prompt="a cat"-->';
 const FAILED_IMG =
   '<img src="data:image/svg+xml;utf8,#p2" alt="a dog" title="Image generation failed" class="auto-illustrator-img" data-prompt-id="p2" data-failed-placeholder="true" style="width: 10%;" />';
@@ -124,7 +126,7 @@ describe('removeGeneratedImagesFromText', () => {
     // Replace-mode regeneration replaces the img but leaves the old marker;
     // both URLs must be collected so neither can be restored.
     const staleMarker =
-      '<!-- auto-illustrator:promptId=p1,imageUrl=/user/images/old%20img.png -->';
+      '<!-- auto-illustrator:promptId=p1,imageUrl=/user/images/old img.png -->';
     const text = `${staleMarker}\n${GENERATED_IMG}`;
 
     const result = removeGeneratedImagesFromText(text);
@@ -233,7 +235,7 @@ describe('clearAllGeneratedImages', () => {
     // Replace-mode regeneration leaves a marker carrying the old URL; the
     // user may later delete the img in the ST editor, orphaning the marker.
     const markerOnly =
-      '<!-- auto-illustrator:promptId=p1,imageUrl=/user/images/old%20img.png -->';
+      '<!-- auto-illustrator:promptId=p1,imageUrl=/user/images/old img.png -->';
     const message = {mes: `Story. ${markerOnly}`, is_user: false};
     mockSillyTavern.getContext = vi.fn().mockReturnValue({
       chat: [message],
@@ -254,12 +256,13 @@ describe('clearAllGeneratedImages', () => {
     vi.mocked(getRegistry).mockReturnValue(registry);
     // SillyTavern reloads mes from swipes[swipe_id] when the user swipes;
     // uncleared variants would bring the images back. swipes[0] mirrors mes
-    // (syncMesToSwipe) and must not be counted twice; swipes[1] is a
-    // genuinely different variant with its own image occurrence.
+    // (syncMesToSwipe, swipe_id = 0) and must not be counted twice; swipes[1]
+    // is a genuinely different variant with its own image occurrence.
     const displayed = `V0. ${MARKER}\n${GENERATED_IMG}`;
     const message = {
       mes: displayed,
       swipes: [displayed, `V2. ${MARKER}\n${GENERATED_IMG}`],
+      swipe_id: 0,
       is_user: false,
     };
     mockSillyTavern.getContext = vi.fn().mockReturnValue({
@@ -280,9 +283,11 @@ describe('clearAllGeneratedImages', () => {
     const registry = createRegistry('/user/images/test img.png', 'p1');
     vi.mocked(getRegistry).mockReturnValue(registry);
     // Current variant is plain; the image only exists in swipe #1
+    // (swipe_id = 0, so swipes[0] is the active mirror and has no image)
     const message = {
       mes: 'V0 plain.',
       swipes: ['V0 plain.', `V2. ${MARKER}\n${GENERATED_IMG}`],
+      swipe_id: 0,
       is_user: false,
     };
     mockSillyTavern.getContext = vi.fn().mockReturnValue({
@@ -295,6 +300,88 @@ describe('clearAllGeneratedImages', () => {
     expect(result).toEqual({removedImages: 1, affectedMessages: 1});
     expect(message.swipes[1]).not.toContain('auto-illustrator-img');
     expect(registry.imageToPromptId).toEqual({});
+  });
+
+  it('counts an identical-text swipe that is not the active mirror', async () => {
+    const registry = createRegistry('/user/images/test img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    // ST mirrors mes into swipes[swipe_id] only. swipes[0] coincidentally has
+    // the same text as mes but is a separate variant (swipe_id = 1): its
+    // images are genuinely removed and must be counted, not skipped as a
+    // mirror.
+    const displayed = `V0. ${MARKER}\n${GENERATED_IMG}`;
+    const message = {
+      mes: displayed,
+      swipes: [displayed, 'Other variant without images.'],
+      swipe_id: 1,
+      is_user: false,
+    };
+    mockSillyTavern.getContext = vi.fn().mockReturnValue({
+      chat: [message],
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+    } as unknown as SillyTavernContext);
+
+    const result = await clearAllGeneratedImages();
+
+    expect(result).toEqual({removedImages: 2, affectedMessages: 1});
+    expect(message.mes).not.toContain('auto-illustrator-img');
+    expect(message.swipes[0]).not.toContain('auto-illustrator-img');
+    expect(registry.imageToPromptId).toEqual({});
+  });
+
+  it('does not re-normalize marker URLs containing a literal percent sign', async () => {
+    // createMarker normalizes once (%25 -> %), so a filename with a literal
+    // '%' is stored raw in the marker. Re-running normalizeImageUrl on the
+    // parsed value would throw URIError / double-decode and either abort the
+    // clear or miss the registry key.
+    const percentUrl = '/user/images/100% sure.png';
+    const registry = createRegistry(percentUrl, 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    const markerOnly = `<!-- auto-illustrator:promptId=p1,imageUrl=${percentUrl} -->`;
+    const message = {mes: `Story. ${markerOnly}`, is_user: false};
+    mockSillyTavern.getContext = vi.fn().mockReturnValue({
+      chat: [message],
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+    } as unknown as SillyTavernContext);
+
+    const result = await clearAllGeneratedImages();
+
+    expect(result).toEqual({removedImages: 0, affectedMessages: 1});
+    expect(message.mes).not.toContain('auto-illustrator:promptId');
+    expect(registry.nodes['p1'].generatedImages).toEqual([]);
+    expect(registry.imageToPromptId).toEqual({});
+  });
+
+  it('aborts rendering when the user switches chats mid-clear', async () => {
+    const registry = createRegistry('/user/images/test img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    const clearedMessages = [
+      {mes: `A. ${MARKER}\n${GENERATED_IMG}`, is_user: false},
+      {mes: `B. ${MARKER}\n${GENERATED_IMG}`, is_user: false},
+    ];
+    const clearedContext = {
+      chat: clearedMessages,
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+    } as unknown as SillyTavernContext;
+    const otherContext = {
+      chat: [{mes: 'New chat message.', is_user: false}],
+      chatMetadata: {},
+    } as unknown as SillyTavernContext;
+    // Entry + render guard for message 0 still see the cleared chat; the
+    // render guard for message 1 sees the newly opened chat.
+    mockSillyTavern.getContext = vi
+      .fn()
+      .mockReturnValueOnce(clearedContext)
+      .mockReturnValueOnce(clearedContext)
+      .mockReturnValue(otherContext);
+
+    const result = await clearAllGeneratedImages();
+
+    expect(result).toBeNull();
+    // Only the first message rendered (skipSave); no event/save ran against
+    // the newly opened chat.
+    expect(renderMessageUpdate).toHaveBeenCalledTimes(1);
+    expect(renderMessageUpdate).toHaveBeenCalledWith(0, {skipSave: true});
   });
 
   it('returns zeros without rendering when the chat has no generated images', async () => {

@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Clear Chat Images Robustness** - Fixed marker URLs being normalized a second time during clearing, which could abort the clear (literal `%` in a stored path) or leave a stale registry link that reconciliation would restore; image counts now treat only `swipes[swipe_id]` as the active mirror, so identical-text non-active swipes are counted instead of underreported; clearing now aborts rendering if the user switches chats mid-operation instead of emitting edit events and saving against the newly opened chat.
+
 - **Independent API Chat Switching** - Scoped pending Independent API prompt generation by chat so slow prompt requests no longer block manual or automatic retries for the same message index after switching chats.
 
 - **Independent API Manual Retry Safety** - Prevented duplicate Independent API prompt-generation calls from automatic and per-message manual retries running concurrently on the same message.

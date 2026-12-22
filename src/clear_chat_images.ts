@@ -69,7 +69,10 @@ export function removeGeneratedImagesFromText(
   for (const marker of findAllMarkers(messageText)) {
     const parsed = parseMarker(marker);
     if (parsed) {
-      removedUrlSet.add(normalizeImageUrl(parsed.imageUrl));
+      // createMarker already stores the normalized URL and parseMarker returns
+      // it decoded; normalizing again would double-decode (%25 -> %) and miss
+      // the registry key, or throw on a literal '%' left in the path.
+      removedUrlSet.add(parsed.imageUrl);
     }
   }
   for (const imgTag of imgTags) {
@@ -134,14 +137,19 @@ export async function clearAllGeneratedImages(): Promise<ClearChatImagesResult |
   let removedImages = 0;
 
   context.chat.forEach(
-    (message: {mes?: string; swipes?: string[]}, messageId: number) => {
+    (
+      message: {mes?: string; swipes?: string[]; swipe_id?: number},
+      messageId: number
+    ) => {
       let changed = false;
       // SillyTavern reloads mes from swipes[swipe_id] when the user swipes,
       // so every swipe variant must be cleared, not just the displayed mes.
       // It also mirrors the active variant into BOTH mes and swipes[swipe_id]
-      // (syncMesToSwipe), so a swipe whose text is identical to mes is a
-      // mirror: clear it, but do not count its images twice.
+      // (syncMesToSwipe), so a swipe whose text is identical to mes is only a
+      // mirror when it sits at swipe_id; an identical-text swipe elsewhere is
+      // a genuinely separate variant and its images must be counted too.
       const mesText = message.mes;
+      const activeSwipeId = message.swipe_id;
       const messageUrls = new Set<string>();
       const variants: Array<string | undefined> = [
         mesText,
@@ -161,9 +169,12 @@ export async function clearAllGeneratedImages(): Promise<ClearChatImagesResult |
         } else if (message.swipes) {
           message.swipes[index - 1] = result.text;
         }
-        // Count actual removed img tags; identical mirror variants are
-        // counted once, orphan markers contribute 0 (no img tag removed).
-        if (source !== mesText || index === 0) {
+        // Count actual removed img tags; the active-variant mirror
+        // (swipes[swipe_id] with text identical to mes) is counted once via
+        // index 0, orphan markers contribute 0 (no img tag removed).
+        const isActiveMirror =
+          index > 0 && index - 1 === activeSwipeId && source === mesText;
+        if (!isActiveMirror) {
           removedImages += result.removedCount;
         }
         result.removedUrls.forEach(url => messageUrls.add(url));
@@ -181,8 +192,18 @@ export async function clearAllGeneratedImages(): Promise<ClearChatImagesResult |
 
   unlinkImagesFromRegistry(removedUrls, context.chatMetadata?.auto_illustrator);
 
-  // Re-render all affected messages; only the last save persists (chat + metadata)
+  // Re-render all affected messages; only the last save persists (chat + metadata).
+  // renderMessageUpdate resolves whatever chat is current at call time, so abort
+  // if the user switches chats mid-loop: continuing would emit edit events and
+  // save against the newly opened chat while the cleared chat stays unsaved.
+  const clearedChat = context.chat;
   for (let i = 0; i < affectedMessageIds.length; i++) {
+    if (SillyTavern.getContext()?.chat !== clearedChat) {
+      logger.warn(
+        'Chat switched during clear; aborted rendering to avoid modifying the wrong chat'
+      );
+      return null;
+    }
     await renderMessageUpdate(affectedMessageIds[i], {
       skipSave: i < affectedMessageIds.length - 1,
     });
