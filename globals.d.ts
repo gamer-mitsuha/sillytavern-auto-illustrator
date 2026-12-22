@@ -73,6 +73,8 @@ declare global {
       }
     >;
     chat: any[];
+    chatId?: string;
+    getCurrentChatId?: () => string | undefined;
     chatMetadata: Record<string, any>; // Official property name (camelCase)
     chat_metadata: Record<string, any>; // Legacy alias
     characters: any[];

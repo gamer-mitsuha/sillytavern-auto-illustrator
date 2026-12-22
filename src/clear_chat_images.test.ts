@@ -10,6 +10,7 @@ import {sessionManager} from './session_manager';
 import {hasAnyIndependentApiGenerationPending} from './message_handler';
 import {getRegistry} from './prompt_manager';
 import {renderMessageUpdate} from './utils/message_renderer';
+import {saveMetadata} from './metadata';
 
 vi.mock('./logger', () => ({
   createLogger: () => ({
@@ -41,6 +42,10 @@ vi.mock('./prompt_manager', () => ({
 
 vi.mock('./utils/message_renderer', () => ({
   renderMessageUpdate: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('./metadata', () => ({
+  saveMetadata: vi.fn().mockResolvedValue(undefined),
 }));
 
 import type {PromptRegistry} from './prompt_manager';
@@ -164,6 +169,7 @@ describe('clearAllGeneratedImages', () => {
     vi.mocked(sessionManager.isActive).mockReturnValue(false);
     vi.mocked(hasAnyIndependentApiGenerationPending).mockReturnValue(false);
     vi.mocked(renderMessageUpdate).mockResolvedValue(undefined);
+    vi.mocked(saveMetadata).mockResolvedValue(undefined);
     global.toastr = {
       success: vi.fn(),
       info: vi.fn(),
@@ -192,7 +198,7 @@ describe('clearAllGeneratedImages', () => {
     return {context, message, registry};
   }
 
-  it('clears images, unlinks registry entries, and saves once on the last message', async () => {
+  it('clears images, unlinks registry entries, and saves once at the end', async () => {
     const {message, registry} = createContextWithImage();
 
     const result = await clearAllGeneratedImages();
@@ -202,12 +208,13 @@ describe('clearAllGeneratedImages', () => {
     // Registry unlinked so reconciliation does not restore the image
     expect(registry.nodes['p1'].generatedImages).toEqual([]);
     expect(registry.imageToPromptId).toEqual({});
-    // Rendered with a single save (skipSave only for non-last messages)
+    // Rendered without per-message saves; one save after the loop
     expect(renderMessageUpdate).toHaveBeenCalledTimes(1);
-    expect(renderMessageUpdate).toHaveBeenCalledWith(0, {skipSave: false});
+    expect(renderMessageUpdate).toHaveBeenCalledWith(0, {skipSave: true});
+    expect(saveMetadata).toHaveBeenCalledTimes(1);
   });
 
-  it('renders every affected message but saves only once on the last one', async () => {
+  it('renders every affected message with a single final save', async () => {
     const registry = createRegistry('/user/images/test img.png', 'p1');
     vi.mocked(getRegistry).mockReturnValue(registry);
     const messages = [
@@ -224,9 +231,8 @@ describe('clearAllGeneratedImages', () => {
     expect(result).toEqual({removedImages: 2, affectedMessages: 2});
     expect(renderMessageUpdate).toHaveBeenCalledTimes(2);
     expect(renderMessageUpdate).toHaveBeenNthCalledWith(1, 0, {skipSave: true});
-    expect(renderMessageUpdate).toHaveBeenNthCalledWith(2, 1, {
-      skipSave: false,
-    });
+    expect(renderMessageUpdate).toHaveBeenNthCalledWith(2, 1, {skipSave: true});
+    expect(saveMetadata).toHaveBeenCalledTimes(1);
   });
 
   it('unlinks marker URLs from the registry even when the img is already gone', async () => {
@@ -382,6 +388,7 @@ describe('clearAllGeneratedImages', () => {
     // the newly opened chat.
     expect(renderMessageUpdate).toHaveBeenCalledTimes(1);
     expect(renderMessageUpdate).toHaveBeenCalledWith(0, {skipSave: true});
+    expect(saveMetadata).not.toHaveBeenCalled();
   });
 
   it('aborts rendering when a chat switch reuses the same chat array', async () => {
@@ -394,15 +401,18 @@ describe('clearAllGeneratedImages', () => {
     const context = {
       chat: messages,
       chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+      chatId: 'chat-a',
     } as unknown as SillyTavernContext;
     // SillyTavern keeps the global chat array and replaces its contents in
-    // place when switching chats. Simulate the switch after the first render
-    // so the reference check still matches while the contents are new.
+    // place when switching chats, reassigning chat_metadata and the chat id.
+    // Simulate the switch after the first render.
     vi.mocked(renderMessageUpdate).mockImplementationOnce(async () => {
       messages.splice(0, messages.length, {
         mes: 'New chat message.',
         is_user: false,
       });
+      context.chatMetadata = {};
+      context.chatId = 'chat-b';
     });
     mockSillyTavern.getContext = vi.fn().mockReturnValue(context);
 
@@ -411,6 +421,62 @@ describe('clearAllGeneratedImages', () => {
     expect(result).toBeNull();
     expect(renderMessageUpdate).toHaveBeenCalledTimes(1);
     expect(renderMessageUpdate).toHaveBeenCalledWith(0, {skipSave: true});
+    expect(saveMetadata).not.toHaveBeenCalled();
+  });
+
+  it('continues clearing when same-chat edits shift message indices', async () => {
+    const registry = createRegistry('/user/images/test img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    const messages = [
+      {mes: `A. ${MARKER}\n${GENERATED_IMG}`, is_user: false},
+      {mes: `B. ${MARKER}\n${GENERATED_IMG}`, is_user: false},
+    ];
+    const context = {
+      chat: messages,
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+      chatId: 'chat-a',
+    } as unknown as SillyTavernContext;
+    // Inserting a message during the awaited render shifts the remaining
+    // affected message to a new index within the same chat.
+    vi.mocked(renderMessageUpdate).mockImplementationOnce(async () => {
+      messages.unshift({mes: 'Inserted message.', is_user: true});
+    });
+    mockSillyTavern.getContext = vi.fn().mockReturnValue(context);
+
+    const result = await clearAllGeneratedImages();
+
+    expect(result).toEqual({removedImages: 2, affectedMessages: 2});
+    expect(renderMessageUpdate).toHaveBeenCalledTimes(2);
+    expect(renderMessageUpdate).toHaveBeenNthCalledWith(1, 0, {skipSave: true});
+    expect(renderMessageUpdate).toHaveBeenNthCalledWith(2, 2, {skipSave: true});
+    expect(saveMetadata).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips messages deleted mid-clear and still saves once', async () => {
+    const registry = createRegistry('/user/images/test img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    const messages = [
+      {mes: `A. ${MARKER}\n${GENERATED_IMG}`, is_user: false},
+      {mes: `B. ${MARKER}\n${GENERATED_IMG}`, is_user: false},
+    ];
+    const context = {
+      chat: messages,
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+      chatId: 'chat-a',
+    } as unknown as SillyTavernContext;
+    // Deleting the second affected message during the first render leaves it
+    // missing from the same chat; the remaining work still saves.
+    vi.mocked(renderMessageUpdate).mockImplementationOnce(async () => {
+      messages.splice(1, 1);
+    });
+    mockSillyTavern.getContext = vi.fn().mockReturnValue(context);
+
+    const result = await clearAllGeneratedImages();
+
+    expect(result).toEqual({removedImages: 2, affectedMessages: 2});
+    expect(renderMessageUpdate).toHaveBeenCalledTimes(1);
+    expect(renderMessageUpdate).toHaveBeenCalledWith(0, {skipSave: true});
+    expect(saveMetadata).toHaveBeenCalledTimes(1);
   });
 
   it('returns zeros without rendering when the chat has no generated images', async () => {

@@ -16,6 +16,7 @@ import {getRegistry} from './prompt_manager';
 import {normalizeImageUrl} from './image_utils';
 import {htmlDecode} from './utils/dom_utils';
 import {renderMessageUpdate} from './utils/message_renderer';
+import {saveMetadata} from './metadata';
 
 const logger = createLogger('ClearChatImages');
 
@@ -192,34 +193,53 @@ export async function clearAllGeneratedImages(): Promise<ClearChatImagesResult |
 
   unlinkImagesFromRegistry(removedUrls, context.chatMetadata?.auto_illustrator);
 
-  // Re-render all affected messages; only the last save persists (chat + metadata).
+  // Re-render all affected messages and persist once at the end.
   // renderMessageUpdate resolves whatever chat is current at call time, so abort
   // if the user switches chats mid-loop: continuing would emit edit events and
   // save against the newly opened chat while the cleared chat stays unsaved.
   // SillyTavern reuses the same chat array when switching chats and replaces
   // its contents in place (chat.splice(0, chat.length, ...)), so compare the
-  // message object at the same index as well; a switched chat holds freshly
-  // parsed message objects.
-  const clearedChat = context.chat;
+  // chat identity (chat id/character/group) rather than message object
+  // references; same-chat edits (insert/delete/move) shift message objects
+  // without changing which chat is open.
+  const clearedChat = getChatIdentity(context);
   const clearedMessages = affectedMessageIds.map(
     messageId => context.chat[messageId]
   );
-  for (let i = 0; i < affectedMessageIds.length; i++) {
-    const messageId = affectedMessageIds[i];
+  for (const message of clearedMessages) {
     const currentContext = SillyTavern.getContext();
     if (
-      currentContext?.chat !== clearedChat ||
-      currentContext.chat[messageId] !== clearedMessages[i]
+      !currentContext ||
+      !isSameChat(clearedChat, getChatIdentity(currentContext))
     ) {
       logger.warn(
         'Chat switched during clear; aborted rendering to avoid modifying the wrong chat'
       );
       return null;
     }
-    await renderMessageUpdate(messageId, {
-      skipSave: i < affectedMessageIds.length - 1,
-    });
+
+    // Same-chat edits (insert/delete/move) may have shifted this message.
+    const messageId = currentContext.chat.indexOf(message);
+    if (messageId === -1) {
+      // The message was deleted during the clear; nothing to re-render.
+      continue;
+    }
+
+    await renderMessageUpdate(messageId, {skipSave: true});
   }
+
+  const finalContext = SillyTavern.getContext();
+  if (
+    !finalContext ||
+    !isSameChat(clearedChat, getChatIdentity(finalContext))
+  ) {
+    logger.warn(
+      'Chat switched during clear; aborted saving to avoid modifying the wrong chat'
+    );
+    return null;
+  }
+  // Single save for the whole operation: cleared messages plus unlinked registry.
+  await saveMetadata();
 
   logger.info(
     `Cleared ${removedImages} image(s) from ${affectedMessageIds.length} message(s)`
@@ -229,6 +249,53 @@ export async function clearAllGeneratedImages(): Promise<ClearChatImagesResult |
     removedImages,
     affectedMessages: affectedMessageIds.length,
   };
+}
+
+interface ChatIdentity {
+  chat: unknown[];
+  chatMetadata: unknown;
+  chatId: string | undefined;
+  characterId: number | string | null | undefined;
+  groupId: string | null | undefined;
+}
+
+/**
+ * Captures the identity of the currently open chat. SillyTavern reuses the
+ * same chat array across chat switches (replacing contents in place), so the
+ * array reference alone is not sufficient; chat metadata, chat id, character
+ * id, and group id change when the open chat changes.
+ */
+function getChatIdentity(context: SillyTavernContext): ChatIdentity {
+  return {
+    chat: context.chat,
+    chatMetadata: context.chatMetadata,
+    chatId: context.chatId ?? context.getCurrentChatId?.(),
+    characterId: context.characterId,
+    groupId: context.groupId,
+  };
+}
+
+function isSameChat(a: ChatIdentity, b: ChatIdentity): boolean {
+  if (a.chat !== b.chat) {
+    return false;
+  }
+  if (a.chatId !== undefined || b.chatId !== undefined) {
+    // Prefer the chat id/character/group identity: SillyTavern exposes these
+    // on every context and they survive same-chat metadata updates that
+    // reassign chat_metadata (updateChatMetadata replaces the object).
+    return (
+      a.chatId === b.chatId &&
+      a.characterId === b.characterId &&
+      a.groupId === b.groupId
+    );
+  }
+  // Older SillyTavern without a chat id: fall back to metadata identity
+  // (replaced on chat switches).
+  return (
+    a.chatMetadata === b.chatMetadata &&
+    a.characterId === b.characterId &&
+    a.groupId === b.groupId
+  );
 }
 
 /**
