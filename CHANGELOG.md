@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Clear Chat Images Button** - New eraser button in the chat input bar that removes all AI-generated images (including failed placeholders) from the current chat in one click. Prompt tags are preserved so images can be regenerated later; image links in the prompt registry are unlinked so reconciliation does not restore deleted images on next chat load.
+- **Clear Chat Images Button** - New eraser button in the chat input bar that removes all AI-generated images (including failed placeholders) from the current chat in one click. Prompt tags are preserved so images can be regenerated later; image links in the prompt registry are unlinked — including URLs carried by orphaned idempotency markers — so reconciliation does not restore deleted images on next chat load. Every swipe variant is cleared, and clearing is refused with a warning while generation is in progress, before the confirmation dialog is shown.
 
 - **Independent API Character Cards** - Independent API prompt generation now sends the active character card (or each enabled member's card in group chats) and the user persona with the prompt request. Character-specific NovelAI tags can live in the character description; when present, the instructions tell the model to copy those tags verbatim instead of adding new appearance descriptions.
 

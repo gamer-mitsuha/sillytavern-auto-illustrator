@@ -850,6 +850,7 @@ function handleSettingsChange(): void {
   // Update validation status after settings change
   updateValidationStatus();
   addIndependentApiManualTriggerButtons(settings);
+  updateClearChatImagesButton(settings);
 
   // Notify user if enable state or widget visibility changed
   if (

@@ -1,8 +1,8 @@
 # Product Requirements Document (PRD)
 # SillyTavern Auto Illustrator
 
-**Version**: 1.2
-**Last Updated**: 2025-10-17
+**Version**: 1.4
+**Last Updated**: 2026-12-22
 **Purpose**: Define desired behaviors for all features to prevent regressions
 
 ---
@@ -339,6 +339,7 @@ Result:
 - All generated images (identified by the `auto-illustrator-img` class), including failed placeholders
 - All `<!-- auto-illustrator:... -->` idempotency markers
 - Prompt tags (`<!--img-prompt="..."-->`) must be preserved
+- Every swipe variant of a message must be cleared (SillyTavern reloads `mes` from `swipes[swipe_id]` when the user swipes)
 
 **CLEAR-004**: Unlink cleared image URLs from the prompt registry (`generatedImages` and `imageToPromptId`) so message reconciliation does not restore deleted images on next chat load
 
@@ -1422,6 +1423,7 @@ Result: Widget state correctly tied to current chat
 | 1.1 | 2025-10-15 | Added modal viewer behaviors: image rotation, tap navigation, View All Images button |
 | 1.2 | 2025-10-17 | Added prompt generation modes section, metaPromptDepth setting, updated settings table |
 | 1.3 | 2025-10-18 | Added streaming preview widget section with inline image display and user control features |
+| 1.4 | 2026-12-22 | Added Clear Chat Images section: chat-bar eraser button, confirmation dialog, prompt registry unlinking, generation-in-progress guard |
 
 ---
 

@@ -116,6 +116,23 @@ describe('removeGeneratedImagesFromText', () => {
 
     expect(result.removedCount).toBe(0);
     expect(result.text).not.toContain('auto-illustrator:promptId');
+    // The marker's URL is still collected so the registry gets unlinked
+    expect(result.removedUrls).toEqual(['/user/images/test img.png']);
+  });
+
+  it('collects the marker URL even when it differs from the img src', () => {
+    // Replace-mode regeneration replaces the img but leaves the old marker;
+    // both URLs must be collected so neither can be restored.
+    const staleMarker =
+      '<!-- auto-illustrator:promptId=p1,imageUrl=/user/images/old%20img.png -->';
+    const text = `${staleMarker}\n${GENERATED_IMG}`;
+
+    const result = removeGeneratedImagesFromText(text);
+
+    expect(result.removedUrls).toEqual([
+      '/user/images/old img.png',
+      '/user/images/test img.png',
+    ]);
   });
 
   it('returns the original text unchanged when there is nothing to remove', () => {
@@ -186,6 +203,74 @@ describe('clearAllGeneratedImages', () => {
     // Rendered with a single save (skipSave only for non-last messages)
     expect(renderMessageUpdate).toHaveBeenCalledTimes(1);
     expect(renderMessageUpdate).toHaveBeenCalledWith(0, {skipSave: false});
+  });
+
+  it('renders every affected message but saves only once on the last one', async () => {
+    const registry = createRegistry('/user/images/test img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    const messages = [
+      {mes: `Story. ${MARKER}\n${GENERATED_IMG}`, is_user: false},
+      {mes: `More. ${MARKER}\n${GENERATED_IMG}`, is_user: false},
+    ];
+    mockSillyTavern.getContext = vi.fn().mockReturnValue({
+      chat: messages,
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+    } as unknown as SillyTavernContext);
+
+    const result = await clearAllGeneratedImages();
+
+    expect(result).toEqual({removedImages: 2, affectedMessages: 2});
+    expect(renderMessageUpdate).toHaveBeenCalledTimes(2);
+    expect(renderMessageUpdate).toHaveBeenNthCalledWith(1, 0, {skipSave: true});
+    expect(renderMessageUpdate).toHaveBeenNthCalledWith(2, 1, {
+      skipSave: false,
+    });
+  });
+
+  it('unlinks marker URLs from the registry even when the img is already gone', async () => {
+    const registry = createRegistry('/user/images/old img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    // Replace-mode regeneration leaves a marker carrying the old URL; the
+    // user may later delete the img in the ST editor, orphaning the marker.
+    const markerOnly =
+      '<!-- auto-illustrator:promptId=p1,imageUrl=/user/images/old%20img.png -->';
+    const message = {mes: `Story. ${markerOnly}`, is_user: false};
+    mockSillyTavern.getContext = vi.fn().mockReturnValue({
+      chat: [message],
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+    } as unknown as SillyTavernContext);
+
+    const result = await clearAllGeneratedImages();
+
+    expect(result).toEqual({removedImages: 0, affectedMessages: 1});
+    expect(message.mes).not.toContain('auto-illustrator:promptId');
+    // Registry must be unlinked so reconciliation does not restore the image
+    expect(registry.nodes['p1'].generatedImages).toEqual([]);
+    expect(registry.imageToPromptId).toEqual({});
+  });
+
+  it('clears generated images from every swipe variant', async () => {
+    const registry = createRegistry('/user/images/test img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    // SillyTavern reloads mes from swipes[swipe_id] when the user swipes;
+    // uncleared variants would bring the images back.
+    const message = {
+      mes: `V0. ${MARKER}\n${GENERATED_IMG}`,
+      swipes: ['V1 plain.', `V2. ${MARKER}\n${GENERATED_IMG}`],
+      is_user: false,
+    };
+    mockSillyTavern.getContext = vi.fn().mockReturnValue({
+      chat: [message],
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+    } as unknown as SillyTavernContext);
+
+    const result = await clearAllGeneratedImages();
+
+    expect(result).toEqual({removedImages: 1, affectedMessages: 1});
+    expect(message.mes).not.toContain('auto-illustrator-img');
+    expect(message.swipes[0]).toBe('V1 plain.');
+    expect(message.swipes[1]).not.toContain('auto-illustrator-img');
+    expect(registry.imageToPromptId).toEqual({});
   });
 
   it('returns zeros without rendering when the chat has no generated images', async () => {
@@ -273,11 +358,20 @@ describe('updateClearChatImagesButton', () => {
     ).toHaveLength(1);
   });
 
-  it('removes the button when disabled or container is missing', () => {
+  it('removes the button when the extension is disabled', () => {
     appendSendForm();
     updateClearChatImagesButton(createSettings(true));
 
     updateClearChatImagesButton(createSettings(false));
+
+    expect(
+      document.querySelectorAll(`.${CLEAR_CHAT_IMAGES_BUTTON_CLASS}`)
+    ).toHaveLength(0);
+  });
+
+  it('does not add the button when the container is missing', () => {
+    // No #rightSendForm / #nonQRFormItems in the DOM
+    updateClearChatImagesButton(createSettings(true));
 
     expect(
       document.querySelectorAll(`.${CLEAR_CHAT_IMAGES_BUTTON_CLASS}`)
@@ -343,5 +437,140 @@ describe('updateClearChatImagesButton', () => {
 
     expect(message.mes).toContain('auto-illustrator-img');
     expect(renderMessageUpdate).not.toHaveBeenCalled();
+  });
+
+  it('warns without opening the confirmation dialog while generation is in progress', () => {
+    const registry = createRegistry('/user/images/test img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    const message = {
+      mes: `Story. ${MARKER}\n${GENERATED_IMG}`,
+      is_user: false,
+    };
+    mockSillyTavern.getContext = vi.fn().mockReturnValue({
+      chat: [message],
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+    } as unknown as SillyTavernContext);
+    global.toastr = {
+      success: vi.fn(),
+      info: vi.fn(),
+      warning: vi.fn(),
+      error: vi.fn(),
+    } satisfies Toastr;
+    vi.mocked(sessionManager.isActive).mockReturnValue(true);
+
+    appendSendForm();
+    updateClearChatImagesButton(createSettings(true));
+    const button = document.querySelector(
+      `.${CLEAR_CHAT_IMAGES_BUTTON_CLASS}`
+    ) as HTMLButtonElement;
+    button.click();
+
+    expect(toastr.warning).toHaveBeenCalledWith(
+      'toast.cannotClearImagesWhileGenerating',
+      'extensionName'
+    );
+    expect(global.confirm).not.toHaveBeenCalled();
+    expect(renderMessageUpdate).not.toHaveBeenCalled();
+  });
+
+  it('shows an info toast without confirmation when there is nothing to clear', () => {
+    mockSillyTavern.getContext = vi.fn().mockReturnValue({
+      chat: [{mes: 'Plain message without images.', is_user: false}],
+      chatMetadata: {},
+    } as unknown as SillyTavernContext);
+    global.toastr = {
+      success: vi.fn(),
+      info: vi.fn(),
+      warning: vi.fn(),
+      error: vi.fn(),
+    } satisfies Toastr;
+
+    appendSendForm();
+    updateClearChatImagesButton(createSettings(true));
+    const button = document.querySelector(
+      `.${CLEAR_CHAT_IMAGES_BUTTON_CLASS}`
+    ) as HTMLButtonElement;
+    button.click();
+
+    expect(toastr.info).toHaveBeenCalledWith(
+      'toast.noGeneratedImagesInChat',
+      'extensionName'
+    );
+    expect(global.confirm).not.toHaveBeenCalled();
+    expect(renderMessageUpdate).not.toHaveBeenCalled();
+  });
+
+  it('disables the button while a clear operation is running', async () => {
+    const registry = createRegistry('/user/images/test img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    const message = {
+      mes: `Story. ${MARKER}\n${GENERATED_IMG}`,
+      is_user: false,
+    };
+    mockSillyTavern.getContext = vi.fn().mockReturnValue({
+      chat: [message],
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+    } as unknown as SillyTavernContext);
+    global.toastr = {
+      success: vi.fn(),
+      info: vi.fn(),
+      warning: vi.fn(),
+      error: vi.fn(),
+    } satisfies Toastr;
+
+    const renderGate = Promise.withResolvers<void>();
+    vi.mocked(renderMessageUpdate).mockImplementation(() => renderGate.promise);
+
+    appendSendForm();
+    updateClearChatImagesButton(createSettings(true));
+    const button = document.querySelector(
+      `.${CLEAR_CHAT_IMAGES_BUTTON_CLASS}`
+    ) as HTMLButtonElement;
+    button.click();
+
+    await vi.waitFor(() => expect(button.disabled).toBe(true));
+    button.click(); // concurrent clicks are ignored while running
+    expect(renderMessageUpdate).toHaveBeenCalledTimes(1);
+
+    renderGate.resolve();
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+    expect(toastr.success).toHaveBeenCalled();
+  });
+
+  it('shows an error toast when clearing fails', async () => {
+    const registry = createRegistry('/user/images/test img.png', 'p1');
+    vi.mocked(getRegistry).mockReturnValue(registry);
+    const message = {
+      mes: `Story. ${MARKER}\n${GENERATED_IMG}`,
+      is_user: false,
+    };
+    mockSillyTavern.getContext = vi.fn().mockReturnValue({
+      chat: [message],
+      chatMetadata: {auto_illustrator: {promptRegistry: registry}},
+    } as unknown as SillyTavernContext);
+    global.toastr = {
+      success: vi.fn(),
+      info: vi.fn(),
+      warning: vi.fn(),
+      error: vi.fn(),
+    } satisfies Toastr;
+    vi.mocked(renderMessageUpdate).mockRejectedValue(
+      new Error('render failed')
+    );
+
+    appendSendForm();
+    updateClearChatImagesButton(createSettings(true));
+    const button = document.querySelector(
+      `.${CLEAR_CHAT_IMAGES_BUTTON_CLASS}`
+    ) as HTMLButtonElement;
+    button.click();
+
+    await vi.waitFor(() =>
+      expect(toastr.error).toHaveBeenCalledWith(
+        'toast.failedToClearImages',
+        'extensionName'
+      )
+    );
+    expect(button.disabled).toBe(false);
   });
 });

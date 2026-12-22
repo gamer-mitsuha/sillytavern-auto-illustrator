@@ -164,7 +164,7 @@
   "button.manualIndependentGenerateShort": "生成",
   "button.manualIndependentRunning": "正在生成图像提示词...",
   "button.clearChatImages": "清理此对话中所有生成的图片",
-  "dialog.clearChatImagesConfirm": "将删除当前聊天记录中所有 AI 生成的图片，prompt 标签会保留以便重新生成。确定继续吗？",
+  "dialog.clearChatImagesConfirm": "将删除当前聊天记录中所有 AI 生成的图片，提示词标签会保留以便重新生成。确定继续吗？",
   "toast.chatImagesCleared": "已从 {messages} 条消息中清理 {count} 张图片",
   "toast.noGeneratedImagesInChat": "当前聊天记录中没有找到生成的图片",
   "toast.cannotClearImagesWhileGenerating": "图片生成进行中，无法清理图片",

@@ -11,7 +11,7 @@ import {t} from './i18n';
 import type {AutoIllustratorChatMetadata} from './types';
 import {sessionManager} from './session_manager';
 import {hasAnyIndependentApiGenerationPending} from './message_handler';
-import {removeAllMarkers} from './reconciliation';
+import {removeAllMarkers, findAllMarkers, parseMarker} from './reconciliation';
 import {getRegistry} from './prompt_manager';
 import {normalizeImageUrl} from './image_utils';
 import {htmlDecode} from './utils/dom_utils';
@@ -52,33 +52,41 @@ export function removeGeneratedImagesFromText(
     removedUrls: [],
   };
 
-  if (
-    !messageText.includes('auto-illustrator-img') &&
-    !messageText.includes('<!-- auto-illustrator:')
-  ) {
+  const hasMarkers = messageText.includes('<!-- auto-illustrator:');
+  if (!hasMarkers && !messageText.includes('auto-illustrator-img')) {
     return empty;
   }
 
   const imgTags = messageText.match(GENERATED_IMG_PATTERN) ?? [];
-  if (imgTags.length === 0) {
-    // Markers without plugin images (orphaned) - clean them up only
-    if (!messageText.includes('<!-- auto-illustrator:')) {
-      return empty;
-    }
-    return {
-      text: removeAllMarkers(messageText),
-      removedCount: 0,
-      removedUrls: [],
-    };
+  if (imgTags.length === 0 && !hasMarkers) {
+    return empty;
   }
 
-  const removedUrls: string[] = [];
+  // A marker's URL can differ from the img src (e.g. after a "replace"
+  // regeneration the marker still carries the old URL). Collect both so
+  // reconciliation cannot restore either.
+  const removedUrlSet = new Set<string>();
+  for (const marker of findAllMarkers(messageText)) {
+    const parsed = parseMarker(marker);
+    if (parsed) {
+      removedUrlSet.add(normalizeImageUrl(parsed.imageUrl));
+    }
+  }
   for (const imgTag of imgTags) {
     const srcMatch = imgTag.match(SRC_PATTERN);
     if (srcMatch) {
       // Message text has HTML-encoded URLs; registry stores decoded relative paths
-      removedUrls.push(normalizeImageUrl(htmlDecode(srcMatch[1])));
+      removedUrlSet.add(normalizeImageUrl(htmlDecode(srcMatch[1])));
     }
+  }
+
+  if (imgTags.length === 0) {
+    // Markers without plugin images (orphaned) - clean them up only
+    return {
+      text: removeAllMarkers(messageText),
+      removedCount: 0,
+      removedUrls: [...removedUrlSet],
+    };
   }
 
   let text = messageText.replace(GENERATED_IMG_PATTERN, '');
@@ -86,7 +94,7 @@ export function removeGeneratedImagesFromText(
   // Image tags were wrapped in newlines by createImageTag; collapse leftover gaps
   text = text.replace(/\n{3,}/g, '\n\n');
 
-  return {text, removedCount: imgTags.length, removedUrls};
+  return {text, removedCount: imgTags.length, removedUrls: [...removedUrlSet]};
 }
 
 export interface ClearChatImagesResult {
@@ -125,19 +133,37 @@ export async function clearAllGeneratedImages(): Promise<ClearChatImagesResult |
   const removedUrls = new Set<string>();
   let removedImages = 0;
 
-  context.chat.forEach((message: {mes?: string}, messageId: number) => {
-    if (!message.mes) {
-      return;
+  context.chat.forEach(
+    (message: {mes?: string; swipes?: string[]}, messageId: number) => {
+      let changed = false;
+      // SillyTavern reloads mes from swipes[swipe_id] when the user swipes,
+      // so every swipe variant must be cleared, not just the displayed mes.
+      const variants: Array<string | undefined> = [
+        message.mes,
+        ...(message.swipes ?? []),
+      ];
+      variants.forEach((source, index) => {
+        if (!source) {
+          return;
+        }
+        const result = removeGeneratedImagesFromText(source);
+        if (result.text === source) {
+          return;
+        }
+        changed = true;
+        if (index === 0) {
+          message.mes = result.text;
+          removedImages += result.removedCount;
+        } else if (message.swipes) {
+          message.swipes[index - 1] = result.text;
+        }
+        result.removedUrls.forEach(url => removedUrls.add(url));
+      });
+      if (changed) {
+        affectedMessageIds.push(messageId);
+      }
     }
-    const result = removeGeneratedImagesFromText(message.mes);
-    if (result.text === message.mes) {
-      return;
-    }
-    message.mes = result.text;
-    affectedMessageIds.push(messageId);
-    removedImages += result.removedCount;
-    result.removedUrls.forEach(url => removedUrls.add(url));
-  });
+  );
 
   if (affectedMessageIds.length === 0) {
     return {removedImages: 0, affectedMessages: 0};
@@ -190,6 +216,22 @@ function unlinkImagesFromRegistry(
 }
 
 /**
+ * Returns true if any message (displayed text or any swipe variant) contains
+ * generated images or idempotency markers. Used to skip the confirmation
+ * dialog when the chat has nothing to clear.
+ */
+function chatHasGeneratedContent(context: SillyTavernContext): boolean {
+  return context.chat.some((message: {mes?: string; swipes?: string[]}) =>
+    [message.mes, ...(message.swipes ?? [])].some(
+      text =>
+        !!text &&
+        (text.includes('auto-illustrator-img') ||
+          text.includes('<!-- auto-illustrator:'))
+    )
+  );
+}
+
+/**
  * Adds (or removes) the clear-images button in the chat input bar.
  * Idempotent: safe to call on every settings/UI update.
  *
@@ -227,6 +269,30 @@ export function updateClearChatImagesButton(
       return;
     }
 
+    const context = SillyTavern.getContext();
+    if (!context?.chat) {
+      return;
+    }
+
+    // Guard before the (blocking) confirmation dialog: refuse while
+    // generation is in progress, and skip the dialog when nothing can be
+    // cleared. Confirm() cannot change either condition.
+    if (
+      sessionManager.isActive() ||
+      hasAnyIndependentApiGenerationPending(context)
+    ) {
+      toastr.warning(
+        t('toast.cannotClearImagesWhileGenerating'),
+        t('extensionName')
+      );
+      return;
+    }
+
+    if (!chatHasGeneratedContent(context)) {
+      toastr.info(t('toast.noGeneratedImagesInChat'), t('extensionName'));
+      return;
+    }
+
     if (!confirm(t('dialog.clearChatImagesConfirm'))) {
       return;
     }
@@ -237,7 +303,8 @@ export function updateClearChatImagesButton(
       if (!result) {
         return;
       }
-      if (result.affectedMessages === 0) {
+      if (result.removedImages === 0) {
+        // Only orphaned markers were cleaned up; no generated images existed
         toastr.info(t('toast.noGeneratedImagesInChat'), t('extensionName'));
         return;
       }
